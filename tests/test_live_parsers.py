@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _TMP = tempfile.mkdtemp(prefix="twfin_live_test_")
@@ -20,6 +20,9 @@ from data_health import (  # noqa: E402
 )
 from db import get_connection  # noqa: E402
 from seed_and_engine import seed_and_compute_all  # noqa: E402
+
+# 範本資料固定在 2026-11-24/25；「今天」也要固定，否則真實日期往後走，範本就會變成 STALE。
+FIXED_NOW = datetime(2026, 11, 25, 18, 0, tzinfo=timezone(timedelta(hours=8)))
 
 
 def t86_row(code, f_net, f_dealer_net, itc, dealer, total):
@@ -160,12 +163,14 @@ class TestIngestionFlow(unittest.TestCase):
                         raise value
                     return value
             raise ConnectionError("no fixture for " + url)
-        original = lac._fetch_json
+        original, original_now = lac._fetch_json, lac.now_tw
         lac._fetch_json = fake
+        lac.now_tw = lambda: FIXED_NOW
         try:
             return lac.run_live_ingestion()
         finally:
             lac._fetch_json = original
+            lac.now_tw = original_now
 
     def _all_ok(self):
         return {
@@ -299,12 +304,14 @@ class TestQuoteIngestionAndRetention(unittest.TestCase):
                 if url.startswith(prefix):
                     return value
             raise ConnectionError("no fixture for " + url)
-        original = lac._fetch_json
+        original, original_now = lac._fetch_json, lac.now_tw
         lac._fetch_json = fake
+        lac.now_tw = lambda: FIXED_NOW
         try:
             return lac.run_live_ingestion()
         finally:
             lac._fetch_json = original
+            lac.now_tw = original_now
 
     def test_quotes_only_for_known_companies_and_latest_month_only(self):
         res = self._run("11510", "20261124")
