@@ -46,6 +46,27 @@ DEFAULT_MIN_INTERVAL_SEC = 0.5
 _rate_lock = threading.Lock()
 _last_request_at = {}
 
+# 斷路器：同一主機連續被對方斷線／拒絕 (疑似暫時封鎖 IP) 達到門檻後，本輪不再對它發請求。
+# 被擋時繼續重試只會拉長封鎖；停手後保留舊資料、狀態欄標失敗，下一輪排程再試。
+BLOCK_STREAK_LIMIT = 4
+_block_streak = {}
+
+
+class HostBlockedError(ConnectionError):
+    """該主機本輪已被斷路器暫停，未實際發出請求。"""
+
+
+def reset_host_blocks():
+    with _rate_lock:
+        _block_streak.clear()
+
+
+def _looks_blocked(exc):
+    """對方直接斷線、重設連線，或回 403／重新導向 (307/302 到封鎖頁) 視為疑似封鎖；逾時與 5xx 不算。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (302, 307, 403)
+    return isinstance(exc, (ConnectionResetError, ConnectionAbortedError)) or         type(exc).__name__ == "RemoteDisconnected"
+
 
 def _respect_rate_limit(host):
     interval = HOST_MIN_INTERVAL_SEC.get(host, DEFAULT_MIN_INTERVAL_SEC)
@@ -79,15 +100,25 @@ def fetch_json(url, timeout=15, retries=3, backoff_sec=2.0):
     4xx (429 以外) 直接拋出，不浪費時間重試。
     """
     host = urlparse(url).netloc
+    if _block_streak.get(host, 0) >= BLOCK_STREAK_LIMIT:
+        raise HostBlockedError(f"{host} 連續 {BLOCK_STREAK_LIMIT} 次被對方中斷，本輪暫停對它發請求")
     last_exc = None
     for attempt in range(max(1, retries)):
+        if _block_streak.get(host, 0) >= BLOCK_STREAK_LIMIT:
+            break
         _respect_rate_limit(host)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                data = json.loads(resp.read().decode("utf-8"))
+            _block_streak[host] = 0
+            return data
         except Exception as exc:  # noqa: BLE001 — 由 _is_retryable 判斷
             last_exc = exc
+            if _looks_blocked(exc):
+                _block_streak[host] = _block_streak.get(host, 0) + 1
+                if _block_streak[host] >= BLOCK_STREAK_LIMIT:
+                    logger.warning("%s 連續 %d 次被對方中斷，本輪暫停對它發請求", host, _block_streak[host])
             if not _is_retryable(exc) or attempt == retries - 1:
                 break
             wait = backoff_sec * (2 ** attempt)
