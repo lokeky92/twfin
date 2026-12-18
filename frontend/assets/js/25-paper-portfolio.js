@@ -8,6 +8,17 @@ let CLOUD_CAP_PROBED = false;
 let PP_MARKET_CHART_SOURCE = 'TAIEX'; // 'TAIEX' | '0050'
 let PP_MARKET_CHART_RANGE = 'ALL';    // '1M' | '3M' | '1Y' | 'ALL'
 let PP_SELECTED_TRADE_DATE = null;
+let PP_ACTIVE_SUBTAB = 'OVERVIEW';   // 'OVERVIEW' | 'LEDGER' | 'ORDER'
+
+function switchPpSubTab(tabKey) {
+  PP_ACTIVE_SUBTAB = ['OVERVIEW', 'LEDGER', 'ORDER'].includes(tabKey) ? tabKey : 'OVERVIEW';
+  ['OVERVIEW', 'LEDGER', 'ORDER'].forEach(k => {
+    const b = document.getElementById('ppSubTab_' + k);
+    const p = document.getElementById('ppSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === PP_ACTIVE_SUBTAB);
+    if (p) p.classList.toggle('active', k === PP_ACTIVE_SUBTAB);
+  });
+}
 
 function setPpMarketChartSource(src) {
   PP_MARKET_CHART_SOURCE = src === '0050' ? '0050' : 'TAIEX';
@@ -359,6 +370,7 @@ function loadPaperPortfolioIntoAnalyzer() {
   }
   USER_PORTFOLIO = next;
   if (typeof setAppMode === 'function') setAppMode('ETF');
+  if (typeof switchEtfSubTab === 'function') switchEtfSubTab('CHARTS');
   if (typeof renderUserPortfolioAnalysis === 'function') renderUserPortfolioAnalysis();
   if (typeof scrollToSectionId === 'function') scrollToSectionId('userPortfolioAnalysisOutput');
 }
@@ -477,6 +489,7 @@ async function submitPaperPortfolioOrder() {
       setMsg(false, '❌ 寫入失敗：' + (data.message || ('HTTP ' + res.status)));
       return;
     }
+    PP_ACTIVE_SUBTAB = 'ORDER';
     STATE = data.dashboard;
     renderAll();
     if (typeof setAppMode === 'function') setAppMode('PORT');
@@ -581,7 +594,7 @@ function renderPaperPortfolio() {
     <div class="pp-banner">
       <div>
         <div class="pp-banner-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <span>💼 長天期台股模擬投資組合經理</span>
+          <span>長天期台股模擬投資組合經理</span>
           ${ppActionBadge(st.last_action || 'HOLD')}
         </div>
         <div class="pp-banner-sub">
@@ -589,7 +602,7 @@ function renderPaperPortfolio() {
         </div>
       </div>
       <div class="pp-chart-controls">
-        <button class="btn btn-outline" onclick="loadPaperPortfolioIntoAnalyzer()">🔍 帶入 ETF 穿透診斷器</button>
+        <button class="btn btn-outline btn-sm" onclick="loadPaperPortfolioIntoAnalyzer()">帶入 ETF 穿透診斷器</button>
       </div>
     </div>
 
@@ -616,125 +629,137 @@ function renderPaperPortfolio() {
       </div>
     </div>
 
-    <div id="ppMarketChartCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
-      <div class="pp-panel-head">
-        <div>
-          <div class="pp-panel-title">🗺️ 大盤走勢與模擬買賣點標記圖</div>
-          <div class="pp-panel-desc">
-            ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
+    <nav class="subtab-bar" role="tablist" aria-label="模擬投組子分頁">
+      <button id="ppSubTab_OVERVIEW" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'OVERVIEW' ? 'active' : ''}" onclick="switchPpSubTab('OVERVIEW')">戰情與走勢圖</button>
+      <button id="ppSubTab_LEDGER" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'LEDGER' ? 'active' : ''}" onclick="switchPpSubTab('LEDGER')">持股與操作日誌<span class="st-badge">${logs.length}</span></button>
+      <button id="ppSubTab_ORDER" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'ORDER' ? 'active' : ''}" onclick="switchPpSubTab('ORDER')">手動記帳下單</button>
+    </nav>
+
+    <div id="ppSubPanel_OVERVIEW" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'OVERVIEW' ? 'active' : ''}">
+      <div id="ppMarketChartCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div>
+            <div class="pp-panel-title">大盤走勢與模擬買賣點標記圖</div>
+            <div class="pp-panel-desc">
+              ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
+            </div>
+          </div>
+          <div class="pp-chart-controls">
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
+            <span style="width:1px; height:18px; background:var(--border); margin:0 4px;"></span>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
           </div>
         </div>
-        <div class="pp-chart-controls">
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
-          <span style="width:1px; height:18px; background:#334155; margin:0 4px;"></span>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
+        ${paperPortfolioMarketChart(pp)}
+      </div>
+
+      <div id="ppCurveCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:8px;">
+          累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
         </div>
+        <div class="pp-panel-desc" style="margin-bottom:10px;">
+          <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
+          <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
+        </div>
+        ${paperPortfolioLineChart(pp.curve)}
       </div>
-      ${paperPortfolioMarketChart(pp)}
-    </div>
 
-    <div id="ppBriefingCard" class="pp-panel" style="border-left:5px solid var(--accent-emerald);">
-      <div class="pp-panel-head">
-        <div class="pp-panel-title">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
-        <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
-      </div>
-      <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
-        <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
-        <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
-      </div>
-      ${briefingContent}
-    </div>
-
-    <div id="ppCurveCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:8px;">
-        📈 累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
-      </div>
-      <div class="pp-panel-desc" style="margin-bottom:10px;">
-        <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
-        <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
-      </div>
-      ${paperPortfolioLineChart(pp.curve)}
-    </div>
-
-    <div id="ppHoldingsCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:10px;">💼 目前持股明細</div>
-      <div class="pp-table-wrap">
-        <table>
-          <thead>
-            <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
-          </thead>
-          <tbody>${holdingsRows}</tbody>
-        </table>
+      <div id="ppBriefingCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div class="pp-panel-title">最新盤後模擬簡報與紀律護欄</div>
+          <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
+        </div>
+        <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
+          <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
+          <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
+        </div>
+        ${briefingContent}
       </div>
     </div>
 
-    <div id="ppOrderCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
-      <div class="pp-panel-head">
-        <div>
-          <div class="pp-panel-title">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
-          <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
-        </div>
-        ${modeBadgeHtml}
-      </div>
-      ${modeCalloutHtml}
-      <div class="pp-form-grid">
-        <div class="pp-field"><label for="ppFormDate">交易日期</label>
-          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
-        </div>
-        <div class="pp-field"><label for="ppFormAction">操作動作</label>
-          <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
-            <option value="HOLD">HOLD（續抱觀望）</option>
-            <option value="BUY">BUY（買進）</option>
-            <option value="SELL">SELL（賣出）</option>
-          </select>
+    <div id="ppSubPanel_LEDGER" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'LEDGER' ? 'active' : ''}">
+      <div id="ppHoldingsCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:10px;">目前持股明細</div>
+        <div class="pp-table-wrap">
+          <table>
+            <thead>
+              <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
+            </thead>
+            <tbody>${holdingsRows}</tbody>
+          </table>
         </div>
       </div>
-      <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
-        <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
-          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
-            ${tickerOptions}
-          </select>
-        </div>
-        <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
-          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
-        </div>
-        <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
-          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
-        </div>
-        <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
-          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+
+      <div id="ppLogCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:10px;">每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+        <div class="pp-table-wrap">
+          <table>
+            <thead>
+              <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
+            </thead>
+            <tbody>${logRows}</tbody>
+          </table>
         </div>
       </div>
-      <div class="pp-field" style="margin-bottom:10px;">
-        <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
-        <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
-      </div>
-      <div id="ppOrderPreviewBox" class="pp-preview-box">
-        預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
-      </div>
-      <div class="pp-panel-head" style="margin-bottom:0;">
-        <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-          <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
-          允許同日追加／覆寫決策紀錄（force）
-        </label>
-        <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${canWrite ? '' : 'disabled'}>✍️ 寫入模擬帳本</button>
-      </div>
-      <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
     </div>
 
-    <div id="ppLogCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
-      <div class="pp-table-wrap">
-        <table>
-          <thead>
-            <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
-          </thead>
-          <tbody>${logRows}</tbody>
-        </table>
+    <div id="ppSubPanel_ORDER" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'ORDER' ? 'active' : ''}">
+      <div id="ppOrderCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div>
+            <div class="pp-panel-title">網頁手動記帳（BUY / SELL / HOLD）</div>
+            <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
+          </div>
+          ${modeBadgeHtml}
+        </div>
+        ${modeCalloutHtml}
+        <div class="pp-form-grid">
+          <div class="pp-field"><label for="ppFormDate">交易日期</label>
+            <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
+          </div>
+          <div class="pp-field"><label for="ppFormAction">操作動作</label>
+            <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
+              <option value="HOLD">HOLD（續抱觀望）</option>
+              <option value="BUY">BUY（買進）</option>
+              <option value="SELL">SELL（賣出）</option>
+            </select>
+          </div>
+        </div>
+        <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
+          <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
+            <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
+              ${tickerOptions}
+            </select>
+          </div>
+          <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
+            <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
+          </div>
+          <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
+            <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
+          </div>
+          <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
+            <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+          </div>
+        </div>
+        <div class="pp-field" style="margin-bottom:10px;">
+          <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
+          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
+        </div>
+        <div id="ppOrderPreviewBox" class="pp-preview-box">
+          預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
+        </div>
+        <div class="pp-panel-head" style="margin-bottom:0;">
+          <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+            <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
+            允許同日追加／覆寫決策紀錄（force）
+          </label>
+          <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${canWrite ? '' : 'disabled'}>寫入模擬帳本</button>
+        </div>
+        <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
       </div>
     </div>`;
 }

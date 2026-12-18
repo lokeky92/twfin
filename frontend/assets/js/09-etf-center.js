@@ -116,6 +116,7 @@ function toggleSingleEtfCard(code, evt) {
 }
 
 function jumpToEtfCard(code) {
+  if (typeof switchEtfSubTab === 'function') switchEtfSubTab('LIST');
   ETF_SHOW_ALL = true;
   switchEtfMainTab('ALL');
   ETF_EXPANDED_SET.add(code);

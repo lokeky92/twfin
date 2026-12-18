@@ -107,8 +107,11 @@ function renderTenSecPulse() {
     : '⚠️ 此快照沒有即時摘要，以下為 2026-11-21 前後手寫的靜態內容，不會隨資料更新。';
 
   grid.innerHTML = pulses.map((p, idx) => `
-    <div class="pulse-pill" onclick="openPulseDrawer(${idx})" style="border-left: 4px solid ${p.color};">
-      <div class="pulse-q">${p.q}</div>
+    <div class="pulse-pill" onclick="openPulseDrawer(${idx})">
+      <div class="pulse-q-row">
+        <span class="pulse-dot" style="background:${p.color};"></span>
+        <div class="pulse-q">${p.q}</div>
+      </div>
       <div class="pulse-a">${p.a}</div>
       <div class="pulse-sub">${p.sub}</div>
     </div>

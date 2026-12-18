@@ -12,41 +12,98 @@ function updateQuickJumpBar(mode) {
     `<button class="quick-jump-pill ${cls}" onclick="scrollToSectionId('${target}')">${label}</button>`;
   const label = (t) => `<span class="quick-jump-label">${t}</span>`;
   if (mode === 'A') {
-    bar.innerHTML = label('本頁導覽') +
+    bar.style.display = 'flex';
+    bar.innerHTML = label('本頁快速導覽') +
       pill('10 秒結論', 'tenSecPulseGrid') +
-      pill('資金流向全景圖', 'sankeyWrapperBox') +
-      pill('19 大產業熱度地圖', 'industryHeatmapGrid') +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('ETF')">ETF 決策中心 ➔</button>` +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
-  } else if (mode === 'B') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('八大資金池', 'eightVitalCardsGrid') +
-      pill('產業趨勢排行榜', 'sixLeaderboardsGrid') +
-      pill('市場趨勢故事', 'trendStoriesGrid') +
-      pill('歷史輪動對照', 'timelineSnapshotPanel');
-  } else if (mode === 'C') {
-    bar.innerHTML = label('專業數據') +
-      '<span style="color:var(--text-secondary);">使用下方 01～10 分頁，切換評分、個股檢索、預警、法人、回測與資料字典</span>';
-  } else if (mode === 'ETF') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('① 全球環境', 'etfSec1GlobalEnv') +
-      pill('② 決策摘要', 'etfSec2DecisionSummary') +
-      pill('③ ETF 清單', 'etfCardsGridContainer') +
-      pill('④ 白話解讀', 'etfSec4AiPlainGrid') +
-      pill('⑤ 圖表', 'etfChart1FlowsBox') +
-      pill('重疊比較', 'etfChart6OverlapMatrixBox') +
-      pill('我的投組', 'userPortfolioAnalysisOutput') +
-      pill('🤖 AI 研究團隊', 'argonMultiAgentCenterSection', 'is-ai') +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
-  } else if (mode === 'PORT') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('大盤買賣點圖', 'ppMarketChartCard') +
-      pill('最新盤後簡報', 'ppBriefingCard') +
-      pill('績效 vs 0050', 'ppCurveCard') +
-      pill('目前持股', 'ppHoldingsCard') +
-      pill('手動記帳', 'ppOrderCard') +
-      pill('操作日誌', 'ppLogCard');
+      pill('資金流向全景', 'sankeyWrapperBox') +
+      pill('19 產業熱度', 'industryHeatmapGrid');
+  } else {
+    // Research, Pro Data, ETF Center, and Paper Portfolio each use their own dedicated Sub-Tab bar
+    bar.style.display = 'none';
+    bar.innerHTML = '';
   }
+}
+
+function switchAnalysisSubTab(tabKey) {
+  ['POOLS', 'RANKINGS', 'HISTORY'].forEach(k => {
+    const b = document.getElementById('anSubTab_' + k);
+    const p = document.getElementById('anSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === tabKey);
+    if (p) p.classList.toggle('active', k === tabKey);
+  });
+}
+
+function switchEtfSubTab(tabKey) {
+  ['LIST', 'OVERVIEW', 'CHARTS', 'AI'].forEach(k => {
+    const b = document.getElementById('etfSubTab_' + k);
+    const p = document.getElementById('etfSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === tabKey);
+    if (p) p.classList.toggle('active', k === tabKey);
+  });
+  if (tabKey === 'CHARTS') {
+    if (typeof renderChart1Flows === 'function') renderChart1Flows();
+    if (typeof renderChart2And3Scores === 'function') renderChart2And3Scores();
+    if (typeof renderChart4PerfCurve === 'function') renderChart4PerfCurve();
+    if (typeof renderChart5HoldingsDist === 'function') renderChart5HoldingsDist();
+    if (typeof renderChart7RiskReturn === 'function') renderChart7RiskReturn();
+  }
+}
+
+function renderMarketTickerStrip() {
+  const el = document.getElementById('marketTickerStrip');
+  if (!el || !STATE) return;
+  const fmtChg = (pct) => {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return '';
+    const n = Number(pct);
+    const cls = n > 0 ? 'pos' : n < 0 ? 'neg' : '';
+    return `<span class="tk-chg ${cls}">${n > 0 ? '+' : ''}${n.toFixed(2)}%</span>`;
+  };
+  const parts = [];
+
+  // 1. 加權指數
+  const idx = ((STATE.live_indices) || []).find(r => r.index_name === '發行量加權股價指數');
+  if (idx && idx.close_index != null) {
+    parts.push(`<div class="ticker-item is-link" onclick="setAppMode('A')" title="查看大盤資金總覽"><span class="tk-label">加權指數</span><span class="tk-val">${Number(idx.close_index).toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</span>${fmtChg(idx.change_pct)}</div>`);
+  }
+
+  // 2. 0050 元大台灣50
+  const e50 = ((STATE.etf_center && STATE.etf_center.etfs) || []).find(e => e.etf_code === '0050');
+  if (e50) {
+    const px = (e50.live && e50.live.last_close != null) ? e50.live.last_close : e50.close_price;
+    const chg = (e50.live && e50.live.change_pct != null) ? e50.live.change_pct : e50.change_pct;
+    if (px != null) {
+      parts.push(`<div class="ticker-item is-link" onclick="setAppMode('ETF')" title="前往 ETF 決策中心"><span class="tk-label">0050</span><span class="tk-val">${Number(px).toFixed(2)}</span>${fmtChg(chg)}</div>`);
+    }
+  }
+
+  // 3. 三大法人日買賣超
+  const dailyFlows = (STATE.institutional_flows || []).filter(r => r.period_type === 'DAILY');
+  if (dailyFlows.length) {
+    const latestFlow = dailyFlows[dailyFlows.length - 1];
+    const net = Number(latestFlow.total_3insti_billion);
+    if (Number.isFinite(net)) {
+      const cls = net > 0 ? 'pos' : net < 0 ? 'neg' : '';
+      parts.push(`<div class="ticker-item is-link" onclick="setAppMode('C')" title="外資與三大法人動向"><span class="tk-label">三大法人</span><span class="tk-val ${cls}">${net > 0 ? '+' : ''}${net.toFixed(1)} 億</span></div>`);
+    }
+  }
+
+  // 4. 美債 10Y 殖利率
+  const us10 = ((STATE.macro_latest) || []).find(m => m.metric_code === 'US_10Y_YIELD');
+  if (us10 && us10.cleaned_value != null) {
+    parts.push(`<div class="ticker-item"><span class="tk-label">美債 10Y</span><span class="tk-val">${Number(us10.cleaned_value).toFixed(2)}%</span></div>`);
+  }
+
+  // 5. 模擬投組淨值
+  const pp = STATE.paper_portfolio && STATE.paper_portfolio.state;
+  if (pp && pp.totals && pp.totals.total_nav_twd != null) {
+    const nav = Math.round(Number(pp.totals.total_nav_twd)).toLocaleString('zh-TW');
+    parts.push(`<div class="ticker-item is-link" onclick="setAppMode('PORT')" title="前往模擬投組"><span class="tk-label">模擬投組</span><span class="tk-val">NT$ ${nav}</span>${fmtChg(pp.totals.cum_return_pct)}</div>`);
+  }
+
+  // 6. 基準日期 (推到最右側)
+  const gen = STATE.generated_at ? String(STATE.generated_at).slice(0, 16) : '';
+  parts.push(`<div class="ticker-item"><span class="tk-label">資料基準</span><span class="tk-val" style="color:var(--text-secondary); font-weight:500;">${esc(gen || '即時快照')}</span></div>`);
+  el.innerHTML = parts.join('');
 }
 
 const APP_MODE_HASH = { A: 'overview', B: 'analysis', C: 'research', ETF: 'etf', PORT: 'portfolio' };
@@ -427,6 +484,7 @@ function renderAll() {
   renderStrategySim();
   renderGovernance();
   renderEtfDecisionCenter();
+  renderMarketTickerStrip();
   if (typeof renderPaperPortfolio === 'function') renderPaperPortfolio();
   updateQuickJumpBar(APP_MODE);
 

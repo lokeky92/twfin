@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>台灣資金流向互動式視覺研究中心｜Taiwan Capital Flow Visual Command Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="assets/app.css" />
 </head>
 <body>
@@ -21,24 +24,27 @@
       </div>
     </div>
 
-    <!-- 五大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 投資決策中心 / 模擬投組) -->
+    <!-- 五大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 決策 / 模擬投組) -->
     <div class="mode-switcher" role="tablist">
       <button id="btnModeA" class="mode-btn active-A" onclick="setAppMode('A')"><span class="mode-no">1</span>動態地圖</button>
       <button id="btnModeB" class="mode-btn" onclick="setAppMode('B')"><span class="mode-no">2</span>研究分析</button>
       <button id="btnModeC" class="mode-btn" onclick="setAppMode('C')"><span class="mode-no">3</span>專業數據</button>
-      <button id="btnModeETF" class="mode-btn" onclick="setAppMode('ETF')">ETF 決策中心</button>
-      <button id="btnModePORT" class="mode-btn" onclick="setAppMode('PORT')">💼 模擬投組</button>
+      <button id="btnModeETF" class="mode-btn" onclick="setAppMode('ETF')"><span class="mode-no">4</span>ETF 決策</button>
+      <button id="btnModePORT" class="mode-btn" onclick="setAppMode('PORT')"><span class="mode-no">5</span>模擬投組</button>
     </div>
 
     <div class="header-controls">
-      <span id="dataProvenanceBadge" class="badge badge-grade-C" style="cursor:help;" title="" role="button" tabindex="0">資料來源判定中…</span>
+      <span id="dataProvenanceBadge" class="badge badge-grade-C" style="cursor:help;" title="" role="button" tabindex="0">資料判定中</span>
       <span id="activeModelBadge" class="badge badge-grade-B">模型 v1.0.0</span>
-      <button id="motionToggleBtn" class="btn btn-outline btn-sm" onclick="toggleReducedMotion()" title="開關桑基圖資金流動畫">✨ 動畫</button>
-      <button class="btn btn-sm" onclick="probeLiveSources()">🔄 同步資料</button>
+      <button id="motionToggleBtn" class="btn btn-outline btn-sm" onclick="toggleReducedMotion()" title="開關桑基圖資金流動畫">動畫</button>
+      <button class="btn btn-sm" onclick="probeLiveSources()">🔄 同步</button>
     </div>
   </header>
 
-  <!-- 智慧型快速定位次導覽列 (依當前所在模式動態切換跳轉錨點) -->
+  <!-- 頂部常駐即時市場行情條 (Persistent Live Market Ticker Strip) -->
+  <div id="marketTickerStrip" class="ticker-strip" aria-label="即時市場行情條"></div>
+
+  <!-- 智慧型快速定位次導覽列 (首頁使用；其餘分頁改由專屬 Sub-Tabs 切換) -->
   <div id="globalQuickJumpBar" class="quick-jump-bar"></div>
 
   <!-- 右下角懸浮回到頂部按鈕 -->
@@ -258,69 +264,73 @@
     <div id="layer2AnalysisSection" style="display:none;">
       <div class="layer-hero" style="--hero-accent:#38bdf8;">
         <div>
-          <div class="lh-title"><span class="badge badge-lvl3">第二層</span>研究分析中心</div>
-          <div class="lh-sub">把首頁地圖上的資金變化，拆解為白話原因、潛力排行、趨勢故事與個股觀察名單</div>
+          <div class="lh-title"><span class="badge badge-lvl3">研究分析中心</span>台灣八大資金池、潛力產業排行與歷史輪動</div>
         </div>
         <div class="lh-actions">
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('C')">專業數據與回測 ➔</button>
+          <button class="btn btn-outline btn-sm" onclick="setAppMode('C')">前往專業數據 ➔</button>
         </div>
       </div>
 
-      <!-- 1. 八大台灣資金總覽卡片 -->
-      <div class="section-head" style="margin-top:8px;">
-        <div>
-          <div class="section-title"><span class="sec-no">1</span>台灣八大資金池</div>
-          <div class="section-desc">央行貨幣、銀行借貸、外資、內資、債券、房地產與企業擴產——點擊卡片展開 AI 白話六問</div>
-        </div>
-      </div>
-      <div id="eightVitalCardsGrid" class="grid-8cards"></div>
+      <nav class="subtab-bar" role="tablist" aria-label="研究分析子分頁">
+        <button id="anSubTab_POOLS" class="subtab-btn active" onclick="switchAnalysisSubTab('POOLS')">八大資金池<span class="st-badge">8</span></button>
+        <button id="anSubTab_RANKINGS" class="subtab-btn" onclick="switchAnalysisSubTab('RANKINGS')">產業排行榜<span class="st-badge">6</span></button>
+        <button id="anSubTab_HISTORY" class="subtab-btn" onclick="switchAnalysisSubTab('HISTORY')">市場變化與歷史對照</button>
+      </nav>
 
-      <!-- 2. 六大產業趨勢排行榜 (嚴格區分「目前最熱門」與「可能即將轉強」) -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">2</span>六大產業趨勢排行榜</div>
-          <div class="section-desc">嚴格區分「目前最熱門」與「★ 可能即將轉強」——近期漲幅大不代表未來最有潛力</div>
+      <div id="anSubPanel_POOLS" class="subtab-panel active">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">1</span>台灣八大資金池</div>
+            <div class="section-desc">央行貨幣、銀行借貸、外資、內資、債券、房地產與企業擴產——點擊卡片展開 AI 白話六問</div>
+          </div>
         </div>
+        <div id="eightVitalCardsGrid" class="grid-8cards"></div>
       </div>
-      <div id="sixLeaderboardsGrid" class="leaderboards-grid"></div>
 
-      <!-- 3. 「市場正在發生什麼事」產業趨勢故事模式 -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">3</span>市場正在發生什麼事？</div>
-          <div class="section-desc">上方「本週變化」由資料自動產生；四篇手寫趨勢故事收在下方折疊區</div>
+      <div id="anSubPanel_RANKINGS" class="subtab-panel">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">2</span>六大產業趨勢排行榜</div>
+            <div class="section-desc">嚴格區分「目前最熱門」與「★ 可能即將轉強」——近期漲幅大不代表未來最有潛力</div>
+          </div>
         </div>
+        <div id="sixLeaderboardsGrid" class="leaderboards-grid"></div>
       </div>
-      <div id="weeklyChangesBox"></div>
-      <details style="margin-top:14px;">
-        <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">📁 手寫存檔：四篇趨勢故事（2026-11-21 前後撰寫，不會隨資料更新）</summary>
-        <div id="trendStoriesGrid" class="stories-grid" style="margin-top:12px;"></div>
-      </details>
 
-      <!-- 4. 時間軸當期四維度詳細解析面板 -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">4</span>歷史輪動四維度對照</div>
-          <div class="section-desc">隨首頁時間軸切換：資金流向、湧入產業、撤退產業與重要事件</div>
+      <div id="anSubPanel_HISTORY" class="subtab-panel">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">3</span>市場正在發生什麼事？</div>
+            <div class="section-desc">上方「本週變化」由資料自動產生；四篇手寫趨勢故事收在下方折疊區</div>
+          </div>
         </div>
+        <div id="weeklyChangesBox"></div>
+        <details class="terminal-accordion" style="margin-top:14px;">
+          <summary>手寫存檔：四篇趨勢故事（2026-11-21 前後撰寫，不會隨資料更新）</summary>
+          <div id="trendStoriesGrid" class="stories-grid" style="margin-top:12px;"></div>
+        </details>
+
+        <div class="section-head">
+          <div>
+            <div class="section-title"><span class="sec-no">4</span>歷史輪動四維度對照</div>
+            <div class="section-desc">隨首頁時間軸切換：資金流向、湧入產業、撤退產業與重要事件</div>
+          </div>
+        </div>
+        <div id="timelineSnapshotPanel" class="grid-4"></div>
       </div>
-      <div id="timelineSnapshotPanel" class="grid-4"></div>
     </div>
 
     <!-- =====================================================================
          【第三層：專業數據、回測驗證與模型治理中心 (Layer 3: Professional Data & Governance)】
          保留 100% 原始數據表、1,989家檢索、權重與門檻動態調整、前瞻追蹤回測、固定研究報告與資料字典
          ===================================================================== -->
-    <div id="proResearchSection" style="display:none; margin-top: 10px;">
+    <div id="proResearchSection" style="display:none; margin-top: 4px;">
       <div class="layer-hero" style="--hero-accent:#a855f7;">
         <div>
-          <div class="lh-title"><span class="badge badge-lvl2">第三層</span>專業數據與模型治理</div>
-          <div class="lh-sub">SQLite 原生資料表、1,989 家上市櫃檢索、五維權重／門檻動態重算、前瞻追蹤回測與資料字典</div>
+          <div class="lh-title"><span class="badge badge-lvl2">專業數據與模型治理</span>SQLite 原生表、1,989 家上市櫃檢索、回測與系統品質SLA</div>
         </div>
         <div class="lh-actions">
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('B')">⬅ 研究分析</button>
+          <button class="btn btn-outline btn-sm" onclick="switchProTab('pro-governance', document.querySelectorAll('#proResearchSection .pro-tab')[9])">系統治理與資料字典</button>
         </div>
       </div>
 
@@ -334,39 +344,38 @@
         <div class="pro-tab" onclick="switchProTab('pro-scenarios', this)"><span class="pt-no">07</span>情境分析</div>
         <div class="pro-tab" onclick="switchProTab('pro-reports', this)"><span class="pt-no">08</span>固定研究報告</div>
         <div class="pro-tab" onclick="switchProTab('pro-backtest', this)"><span class="pt-no">09</span>前瞻追蹤回測</div>
-        <div class="pro-tab" onclick="switchProTab('pro-governance', this)"><span class="pt-no">10</span>資料品質與治理</div>
+        <div class="pro-tab" onclick="switchProTab('pro-governance', this)"><span class="pt-no">10</span>系統治理</div>
       </nav>
 
       <!-- PRO TAB 1: 產業五維評分與動態權重 -->
       <section id="pro-rotation" class="pro-panel active">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-title" style="margin-bottom: 10px;">PART 4：產業研究評分模型權重設定（動態重算並保存SQLite版本）</div>
-            <div class="weight-input-grid" style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 10px;">
-              <div><label style="font-size:12px;color:var(--text-secondary);">資金流向 (%)</label><input type="number" id="w_cap" aria-label="資金流向權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">產業基本面 (%)</label><input type="number" id="w_fun" aria-label="產業基本面權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">未來成長性 (%)</label><input type="number" id="w_gro" aria-label="未來成長性權重 (%)" value="20" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">法人布局 (%)</label><input type="number" id="w_ins" aria-label="法人布局權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">估值合理性 (%)</label><input type="number" id="w_val" aria-label="估值合理性權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
-            </div>
-            <div class="weight-action-row" style="display:flex; gap:10px; align-items:center;">
-              <input type="text" id="w_reason" aria-label="權重調整理由" placeholder="輸入權重調整理由（將寫入模型版本歷史紀錄）..." style="flex:1;" />
-              <button class="btn" onclick="submitNewWeights()">套用權重並重算排名</button>
-            </div>
-            <div id="weightStatusMsg" style="font-size:12px; color:var(--accent-emerald); margin-top:6px;"></div>
+        <details class="terminal-accordion">
+          <summary>⚙️ 模型五維權重設定與動態重算（點擊展開管理表單）</summary>
+          <div class="weight-input-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 10px;">
+            <div><label style="font-size:12px;color:var(--text-secondary);">資金流向 (%)</label><input type="number" id="w_cap" aria-label="資金流向權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">產業基本面 (%)</label><input type="number" id="w_fun" aria-label="產業基本面權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">未來成長性 (%)</label><input type="number" id="w_gro" aria-label="未來成長性權重 (%)" value="20" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">法人布局 (%)</label><input type="number" id="w_ins" aria-label="法人布局權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">估值合理性 (%)</label><input type="number" id="w_val" aria-label="估值合理性權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
           </div>
-          <div class="card">
-            <div class="card-title" style="margin-bottom: 8px;">排序基準與產業大類篩選</div>
-            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
-              <span>排序基準：</span>
+          <div class="weight-action-row" style="display:flex; gap:10px; align-items:center;">
+            <input type="text" id="w_reason" aria-label="權重調整理由" placeholder="輸入權重調整理由（將寫入模型版本歷史紀錄）..." style="flex:1;" />
+            <button class="btn" onclick="submitNewWeights()">套用權重並重算排名</button>
+          </div>
+          <div id="weightStatusMsg" style="font-size:12px; color:var(--accent-emerald); margin-top:6px;"></div>
+        </details>
+        <div class="card" style="margin-bottom: 14px; padding: 12px 16px;">
+          <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; justify-content:space-between;">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:13px; color:var(--text-secondary);">排序基準：</span>
               <select id="rotationSortMode" onchange="renderIndustryTable()">
                 <option value="total_weighted_score">綜合加權總分 (0~100分)</option>
                 <option value="short_term_momentum_score">短期資金動能分數 (1~3個月)</option>
                 <option value="mid_term_fundamental_score">中期基本面分數 (3~12個月)</option>
                 <option value="long_term_structural_score">長期結構成長分數 (12~24個月)</option>
-                <option value="rev_yoy_pct">2026年10月營收年增率 (%)</option>
+                <option value="rev_yoy_pct">最新月營收年增率 (%)</option>
               </select>
-              <span>產業大類：</span>
+              <span style="font-size:13px; color:var(--text-secondary);">產業大類：</span>
               <select id="rotationCatFilter" onchange="renderIndustryTable()">
                 <option value="ALL">全部產業 (14大分類)</option>
                 <option value="科技">科技</option>
@@ -375,12 +384,15 @@
                 <option value="其他">其他</option>
               </select>
             </div>
-            <p style="font-size:12px; color:var(--text-secondary);">
-              • 強制防呆：若次產業異質性過高或缺失資料比例 &gt; 35%，系統自動標示為 <span class="badge badge-unratable">不可評分 (Unratable)</span> 並列於榜尾，絕不硬排名。
-            </p>
+            <div class="export-bar" style="margin:0;" role="group" aria-label="匯出產業排行">
+              <button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesCsv()" title="匯出產業排行與五維分數、證據為 CSV">⬇ CSV</button>
+              <button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesPng()" title="產生可分享的排行榜圖片">🖼 PNG</button>
+            </div>
           </div>
+          <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">
+            強制防呆：若次產業異質性過高或缺失資料比例 &gt; 35%，系統自動標示為 <span class="badge badge-unratable">不可評分 (Unratable)</span> 並列於榜尾，絕不硬排名。
+          </p>
         </div>
-        <div class="export-bar" role="group" aria-label="匯出產業排行"><span>匯出目前畫面（含篩選與排序）：</span><button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesCsv()" title="匯出產業排行與五維分數、證據為 CSV">⬇ CSV (Excel)</button><button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesPng()" title="產生可分享的排行榜圖片">🖼 排行榜圖片 (PNG)</button></div>
         <div id="weightSensitivityCard" class="card" style="display:none; margin-bottom:12px;"></div>
         <div id="thresholdSensitivityCard" class="card" style="display:none; margin-bottom:12px;"></div>
         <div id="industryRotationTableWrap" class="card" style="overflow-x:auto;">
@@ -393,7 +405,7 @@
                 <th>綜合總分<br/>(信心/缺失率)</th>
                 <th>五維分項分數<br/>(資/基/成/法/估)</th>
                 <th>短/中/長期<br/>獨立分數</th>
-                <th>市場相對強弱與10月營收(含全市場匯總)</th>
+                <th>市場相對強弱與最新月營收(含全市場匯總)</th>
                 <th>支持證據 / 反方證據 / 失效條件</th>
               </tr>
             </thead>
@@ -455,13 +467,13 @@
                 <th>代號 / 名稱</th>
                 <th>市場 / 官方產業別</th>
                 <th>本系統映射產業</th>
-                <th>115年10月(2026-10)<br/>當月營收 (億元)</th>
+                <th>最新月<br/>當月營收 (億元)</th>
                 <th>營收月增<br/>MoM (%)</th>
                 <th>營收年增<br/>YoY (%)</th>
                 <th>累計營收<br/>YoY (%)</th>
                 <th>本益比 (P/E)<br/>股價淨值比 (P/B)</th>
                 <th>現金殖利率<br/>(%)</th>
-                <th>最新交易日(11/20) 三大法人買賣超股數</th>
+                <th>最新交易日三大法人買賣超股數</th>
               </tr>
             </thead>
             <tbody id="liveTopCompaniesBody"></tbody>
@@ -471,8 +483,8 @@
 
       <!-- PRO TAB 3: 趨勢預警引擎與門檻設定 -->
       <section id="pro-warnings" class="pro-panel">
-        <div class="card" style="margin-bottom: 14px;">
-          <div class="card-title" style="margin-bottom: 8px;">動態調整預警門檻 (LEVEL 4 / LEVEL 3 / LEVEL 2 / LEVEL R) 並即時重算警示等級</div>
+        <details class="terminal-accordion">
+          <summary>⚙️ 動態調整預警門檻設定（LEVEL 4 / 3 / 2 / R，點擊展開）</summary>
           <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
             <div><label style="font-size:12px; color:var(--text-secondary);">LEVEL 4 總分 (&ge;)</label> <input type="number" id="th_lvl4" aria-label="LEVEL 4 總分門檻" value="80" style="width:70px;" /></div>
             <div><label style="font-size:12px; color:var(--text-secondary);">LEVEL 3 總分 (&ge;)</label> <input type="number" id="th_lvl3" aria-label="LEVEL 3 總分門檻" value="72" style="width:70px;" /></div>
@@ -482,7 +494,7 @@
             <button class="btn btn-sm" onclick="submitNewThresholds()">套用預警門檻並寫入SQLite</button>
             <span id="thStatusMsg" style="font-size:12px; color:var(--accent-emerald);"></span>
           </div>
-        </div>
+        </details>
         <div style="margin-bottom:12px;">
           <span>預警等級篩選：</span>
           <select id="warningLevelFilter" onchange="renderWarnings()">
@@ -656,103 +668,98 @@
          【🎯 ETF 投資決策中心 (台灣 ETF ＋ 美國 ETF)｜可讀性全面優化五區新版】
          嚴格遵循：大字體(15~16px內文 / 28~32px大數字 / 22~24px區域標題)、兩層式ETF卡片、五區首頁順序、語意色彩紀律與七大互動視覺化圖表
          ===================================================================== -->
-    <div id="etfDecisionCenterSection" style="display:none; margin-top: 8px;">
+    <div id="etfDecisionCenterSection" style="display:none; margin-top: 4px;">
       <!-- 頂部控制列：一般模式 vs 專業研究模式切換 -->
       <div class="layer-hero" style="--hero-accent:#f59e0b;">
         <div>
-          <div class="lh-title"><span class="badge badge-grade-C">ETF 投資決策中心</span>台灣 ETF ＋ 美國 ETF 雙軌決策</div>
-          <div class="lh-sub">將「長期配置（模型 A｜3～10 年）」與「短中期進場環境（模型 B｜1～12 個月）」分開評估。一般模式先看白話結論，專業模式展開完整數據。</div>
+          <div class="lh-title"><span class="badge badge-grade-C">ETF 投資決策中心</span>台灣 ETF ＋ 美國 ETF 雙軌決策（長期配置 模型 A × 短中期進場 模型 B）</div>
         </div>
         <div class="lh-actions">
           <div class="etf-mode-toggle" role="group" aria-label="閱讀模式">
             <button id="etfModeBtnSimple" class="on" onclick="setEtfDetailMode(false)">一般模式</button>
             <button id="etfModeBtnPro" onclick="setEtfDetailMode(true)">專業模式</button>
           </div>
-          <button class="btn btn-outline btn-sm" onclick="scrollToSectionId('argonMultiAgentCenterSection')">🤖 AI 研究團隊</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
         </div>
       </div>
 
-      <!-- ===================================================================
-           第一區：全球市場環境（台灣市場 / 美國市場 / 利率環境 / 全球資金流向）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#10b981; margin-top:8px;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">1</span>全球市場環境</div>
-          <div class="etf-section-sub">10 秒看懂台美市場、利率與資金狀況（每項數值標示資料期間與「即時／手寫」來源）</div>
-        </div>
-      </div>
-      <div id="etfSec1GlobalEnv" class="etf-grid-4"></div>
+      <nav class="subtab-bar" role="tablist" aria-label="ETF 決策中心子分頁">
+        <button id="etfSubTab_LIST" class="subtab-btn active" onclick="switchEtfSubTab('LIST')">ETF 研究清單<span class="st-badge">28</span></button>
+        <button id="etfSubTab_OVERVIEW" class="subtab-btn" onclick="switchEtfSubTab('OVERVIEW')">市場環境與白話摘要</button>
+        <button id="etfSubTab_CHARTS" class="subtab-btn" onclick="switchEtfSubTab('CHARTS')">比較圖表與投組診斷</button>
+        <button id="etfSubTab_AI" class="subtab-btn" onclick="switchEtfSubTab('AI')">Argon AI 研究團隊<span class="st-badge">6 Agents</span></button>
+      </nav>
 
-      <!-- ===================================================================
-           第二區：ETF 決策摘要（長期配置環境 / 短中期進場環境 / 值得研究 / 注意風險）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#f59e0b;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">2</span>ETF 決策摘要</div>
-          <div class="etf-section-sub">哪些值得研究、哪些風險偏高？模型 A 與模型 B 獨立判斷，標示長短線一致與分歧的標的</div>
+      <!-- ETF 子分頁 1（預設）：ETF 研究清單 -->
+      <div id="etfSubPanel_LIST" class="subtab-panel active">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">1</span>ETF 研究清單</div>
+            <div class="etf-section-sub">先看卡片上的 10 秒結論；需要細節時點「查看完整分析」原地展開成分股、配息拆解與歷史績效</div>
+          </div>
         </div>
-      </div>
-      <div id="etfSec2DecisionSummary" class="etf-grid-4"></div>
-
-      <!-- ===================================================================
-           第三區：ETF 研究清單（四大分類大頁籤 + 兩層式清爽大字體卡片）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#38bdf8;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">3</span>ETF 研究清單</div>
-          <div class="etf-section-sub">先看卡片上的 10 秒結論；需要細節時點「查看完整分析」原地展開成分股、配息拆解與歷史績效</div>
+        <div class="etf-toolbar">
+          <div class="etf-cat-tabs">
+            <button id="etfTab_TW" class="etf-cat-tab active" onclick="switchEtfMainTab('TW')">台灣 ETF</button>
+            <button id="etfTab_US" class="etf-cat-tab" onclick="switchEtfMainTab('US')">美國 ETF</button>
+            <button id="etfTab_BOND" class="etf-cat-tab" onclick="switchEtfMainTab('BOND')">債券與黃金</button>
+            <button id="etfTab_SECTOR" class="etf-cat-tab" onclick="switchEtfMainTab('SECTOR')">產業型與槓反</button>
+            <button id="etfTab_ALL" class="etf-cat-tab" onclick="switchEtfMainTab('ALL')">全部 28 檔</button>
+          </div>
+          <div class="etf-filters">
+            <select id="etfConclusionFilter" onchange="renderEtfLists()">
+              <option value="ALL">雙軌結論：全部</option>
+              <option value="DUAL_FAVORABLE">長短線一致順風</option>
+              <option value="DIVERGENCE">長短線分歧（長期佳、短期等待）</option>
+              <option value="CONCENTRATION">單一持股集中風險（如台積電 &gt; 50%）</option>
+              <option value="HIGH_RISK">風險偏高／不符配置角色</option>
+            </select>
+            <input type="text" id="etfSearchInput" aria-label="搜尋 ETF" placeholder="搜尋代號、名稱或成分股（0050 / VOO / 2330 / NVDA）" oninput="renderEtfLists()" />
+          </div>
         </div>
-      </div>
-      <div class="etf-toolbar">
-        <div class="etf-cat-tabs">
-          <button id="etfTab_TW" class="etf-cat-tab active" onclick="switchEtfMainTab('TW')">🇹🇼 台灣 ETF</button>
-          <button id="etfTab_US" class="etf-cat-tab" onclick="switchEtfMainTab('US')">🇺🇸 美國 ETF</button>
-          <button id="etfTab_BOND" class="etf-cat-tab" onclick="switchEtfMainTab('BOND')">🛡️ 債券與黃金</button>
-          <button id="etfTab_SECTOR" class="etf-cat-tab" onclick="switchEtfMainTab('SECTOR')">🔬 產業型與槓反</button>
-          <button id="etfTab_ALL" class="etf-cat-tab" onclick="switchEtfMainTab('ALL')">📋 全部 28 檔</button>
-        </div>
-        <div class="etf-filters">
-          <select id="etfConclusionFilter" onchange="renderEtfLists()">
-            <option value="ALL">雙軌結論：全部</option>
-            <option value="DUAL_FAVORABLE">🟢 長短線一致順風</option>
-            <option value="DIVERGENCE">🟠 長短線分歧（長期佳、短期等待）</option>
-            <option value="CONCENTRATION">🟠 單一持股集中風險（如台積電 &gt; 50%）</option>
-            <option value="HIGH_RISK">🔴 風險偏高／不符配置角色</option>
-          </select>
-          <input type="text" id="etfSearchInput" aria-label="搜尋 ETF" placeholder="搜尋代號、名稱或成分股（0050 / VOO / 2330 / NVDA）" oninput="renderEtfLists()" />
-        </div>
+        <div id="etfCardsGridContainer" class="etf-grid-2"></div>
+        <div id="etfMoreBar" class="etf-more-bar"></div>
       </div>
 
-      <!-- 兩欄超寬大字體 ETF 卡片容器 -->
-      <div id="etfCardsGridContainer" class="etf-grid-2"></div>
-      <div id="etfMoreBar" class="etf-more-bar"></div>
-
-      <!-- ===================================================================
-           第四區：AI 白話市場解讀（無金融術語，一眼看懂核心邏輯）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#a855f7;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">4</span>AI 白話市場解讀</div>
-          <div class="etf-section-sub">用最容易理解的白話，回答當前 ETF 投資的四個關鍵問題</div>
+      <!-- ETF 子分頁 2：全球市場環境 + 決策摘要 + 白話解讀 -->
+      <div id="etfSubPanel_OVERVIEW" class="subtab-panel">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">1</span>全球市場環境</div>
+            <div class="etf-section-sub">10 秒看懂台美市場、利率與資金狀況（每項數值標示資料期間與「即時／手寫」來源）</div>
+          </div>
         </div>
+        <div id="etfSec1GlobalEnv" class="etf-grid-4"></div>
+
+        <div class="etf-section-banner">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">2</span>ETF 決策摘要</div>
+            <div class="etf-section-sub">哪些值得研究、哪些風險偏高？模型 A 與模型 B 獨立判斷，標示長短線一致與分歧的標的</div>
+          </div>
+        </div>
+        <div id="etfSec2DecisionSummary" class="etf-grid-4"></div>
+
+        <div class="etf-section-banner">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">3</span>AI 白話市場解讀</div>
+            <div class="etf-section-sub">用最容易理解的白話，回答當前 ETF 投資的四個關鍵問題</div>
+          </div>
+        </div>
+        <div id="etfSec4AiPlainGrid" class="etf-grid-2"></div>
       </div>
-      <div id="etfSec4AiPlainGrid" class="etf-grid-2"></div>
 
-      <!-- ===================================================================
-           第五區：完整研究數據、七大互動視覺化圖表、比較器與投資組合分析入口
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#10b981;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">5</span>完整研究數據與視覺化圖表</div>
-          <div class="etf-section-sub">資金流向、長短期分數、績效曲線、持股分布、重疊比較、風險報酬，以及個人投資組合診斷與回測</div>
+      <!-- ETF 子分頁 3：比較圖表、投組穿透診斷器與回測 -->
+      <div id="etfSubPanel_CHARTS" class="subtab-panel">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">5</span>完整研究數據與視覺化圖表</div>
+            <div class="etf-section-sub">資金流向、長短期分數、績效曲線、持股分布、重疊比較、風險報酬，以及個人投資組合診斷與回測</div>
+          </div>
+          <div>
+            <button id="etfSec5ToggleBtn" class="btn btn-outline btn-sm" onclick="toggleEtfSec5Panel()">展開 ／ 收合圖表區</button>
+          </div>
         </div>
-        <div>
-          <button id="etfSec5ToggleBtn" class="btn btn-outline btn-sm" onclick="toggleEtfSec5Panel()">展開 ／ 收合圖表區</button>
-        </div>
-      </div>
 
-      <div id="etfSec5DeepContainer" style="display:block;">
+        <div id="etfSec5DeepContainer" style="display:block;">
         <!-- 圖 1 & 圖 7：台美資金流向圖 + 風險與報酬散點比較圖 -->
         <div class="etf-grid-2">
           <div class="etf-clean-card">
@@ -853,7 +860,7 @@
         </div>
 
         <!-- 個人 ETF 投資組合穿透診斷器 (未輸入持倉前絕不假設持倉) -->
-        <div class="etf-clean-card" style="margin-bottom:24px; border-left: 5px solid #38bdf8;">
+        <div class="etf-clean-card" style="margin-bottom:24px;">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
             <div>
               <div style="font-size:20px; font-weight:800; color:#f8fafc;">個人 ETF 投資組合穿透診斷器（未輸入前保持零假設持倉）</div>
@@ -894,53 +901,43 @@
         </div>
         <div id="etfReportsContainer" class="etf-grid-2"></div>
         <div id="etfForwardContainer"></div>
-        <details style="margin-top:20px;">
-          <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">📁 手寫存檔：2026-11-21 前後預先寫好的「模型回測」（非實測，僅供留存）</summary>
+        <details class="terminal-accordion" style="margin-top:20px;">
+          <summary>手寫存檔：2026-11-21 前後預先寫好的「模型回測」（非實測，僅供留存）</summary>
           <div id="etfDualBacktestContainer" class="etf-grid-2" style="margin-top:12px;"></div>
         </details>
+      </div><!-- /etfSec5DeepContainer -->
+    </div><!-- /etfSubPanel_CHARTS -->
 
-        <!-- ===================================================================
-             第六區（第九節規範）：🤖 Argon ETF Multi-Agent Research Team 管理中心
-             包含五大頁面：1.團隊總覽 2.研究討論室 3.改善提案中心 4.歷史紀錄 5.團隊設定
-             =================================================================== -->
-        <div id="argonMultiAgentCenterSection" class="etf-section-banner" style="margin-top:56px; border-left-color:#a855f7;">
-          <div>
-            <div class="etf-section-title"><span class="badge badge-lvl2">🤖 Argon AI 研究團隊</span>多代理研究、交叉辯論與提案管理</div>
-            <div class="etf-section-sub">Argon 擔任總指揮，率領 6 位專業 Agent（長期配置、短中期時機、數據品質、風險管理、反方審查、系統工程）獨立研究並進行兩輪交叉辯論。<strong style="color:var(--text-primary);">未獲明確批准前，嚴禁自動修改正式系統。</strong></div>
-            <div class="callout" style="margin-top:10px; --callout-col:#f59e0b; color:#fcd34d; max-width:90ch;">
-              ⚠️ 本區是<strong>規則式稽核</strong>：各 Agent 以固定規則檢查目前真實的系統狀態並附數字證據，<strong>並非由大型語言模型即時生成</strong>，請勿視為獨立的 AI 判斷；若顯示的是 2026-11-22 的舊記錄，內容為手寫且已過時。
-            </div>
-          </div>
-          <div>
-            <button class="btn btn-sm" style="background:#7e22ce;" onclick="triggerNewMultiAgentSession()">🔄 啟動新一輪多代理研究</button>
+    <!-- ETF 子分頁 4（獨立隔離）：Argon ETF Multi-Agent Research Team -->
+    <div id="etfSubPanel_AI" class="subtab-panel">
+      <div id="argonMultiAgentCenterSection" class="etf-section-banner" style="margin-top:0;">
+        <div>
+          <div class="etf-section-title"><span class="badge badge-lvl2">Argon AI 研究團隊</span>多代理研究、交叉辯論與提案管理</div>
+          <div class="etf-section-sub">Argon 擔任總指揮，率領 6 位專業 Agent 獨立研究並進行兩輪交叉辯論。<strong style="color:var(--text-primary);">未獲明確批准前，嚴禁自動修改正式系統。</strong></div>
+          <div class="callout" style="margin-top:10px; --callout-col:#f59e0b; color:#fcd34d; max-width:90ch;">
+            本區是<strong>規則式稽核</strong>：各 Agent 以固定規則檢查目前真實的系統狀態並附數字證據，<strong>並非由大型語言模型即時生成</strong>；若顯示 2026-11-22 舊記錄則已過時。
           </div>
         </div>
-
-        <!-- AI 研究團隊五大分頁切換器 -->
-        <div class="etf-cat-tabs" style="margin-bottom:20px; display:inline-flex;">
-          <button id="maTab_OVERVIEW" class="etf-cat-tab active" onclick="switchMultiAgentTab('OVERVIEW')">① 團隊總覽</button>
-          <button id="maTab_DEBATE" class="etf-cat-tab" onclick="switchMultiAgentTab('DEBATE')">② 研究討論室</button>
-          <button id="maTab_PROPOSALS" class="etf-cat-tab" onclick="switchMultiAgentTab('PROPOSALS')">③ 改善提案</button>
-          <button id="maTab_HISTORY" class="etf-cat-tab" onclick="switchMultiAgentTab('HISTORY')">④ 歷史與稽核</button>
-          <button id="maTab_SETTINGS" class="etf-cat-tab" onclick="switchMultiAgentTab('SETTINGS')">⑤ 團隊設定</button>
+        <div>
+          <button class="btn btn-sm" onclick="triggerNewMultiAgentSession()">🔄 啟動新一輪研究</button>
         </div>
-
-        <!-- 子頁面 1：團隊總覽 -->
-        <div id="maPanel_OVERVIEW"></div>
-
-        <!-- 子頁面 2：研究討論室 (清楚區分各 Agent，不混在單一雜亂聊天視窗) -->
-        <div id="maPanel_DEBATE" style="display:none;"></div>
-
-        <!-- 子頁面 3：改善提案中心 (提供人工批准、拒絕、重新研究操作) -->
-        <div id="maPanel_PROPOSALS" style="display:none;"></div>
-
-        <!-- 子頁面 4：歷史紀錄與數據品質 7 大檢查 -->
-        <div id="maPanel_HISTORY" style="display:none;"></div>
-
-        <!-- 子頁面 5：團隊設定 -->
-        <div id="maPanel_SETTINGS" style="display:none;"></div>
       </div>
-    </div>
+
+      <div class="etf-cat-tabs" style="margin-bottom:20px; display:inline-flex;">
+        <button id="maTab_OVERVIEW" class="etf-cat-tab active" onclick="switchMultiAgentTab('OVERVIEW')">① 團隊總覽</button>
+        <button id="maTab_DEBATE" class="etf-cat-tab" onclick="switchMultiAgentTab('DEBATE')">② 研究討論室</button>
+        <button id="maTab_PROPOSALS" class="etf-cat-tab" onclick="switchMultiAgentTab('PROPOSALS')">③ 改善提案</button>
+        <button id="maTab_HISTORY" class="etf-cat-tab" onclick="switchMultiAgentTab('HISTORY')">④ 歷史與稽核</button>
+        <button id="maTab_SETTINGS" class="etf-cat-tab" onclick="switchMultiAgentTab('SETTINGS')">⑤ 團隊設定</button>
+      </div>
+
+      <div id="maPanel_OVERVIEW"></div>
+      <div id="maPanel_DEBATE" style="display:none;"></div>
+      <div id="maPanel_PROPOSALS" style="display:none;"></div>
+      <div id="maPanel_HISTORY" style="display:none;"></div>
+      <div id="maPanel_SETTINGS" style="display:none;"></div>
+    </div><!-- /etfSubPanel_AI -->
+  </div><!-- /etfDecisionCenterSection -->
 
     <!-- =====================================================================
          【第五主分頁：長天期台股模擬投資組合經理 (Paper Portfolio Manager)】

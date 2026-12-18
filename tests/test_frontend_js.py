@@ -1458,6 +1458,74 @@ console.log(JSON.stringify({ resolved, appMode, replaced, alerted, toastCountAft
         self.assertEqual(out["toastCountAfterAdd"], 1)
         self.assertEqual(out["toastCountAfterDismiss"], 0)
 
+    def test_ticker_strip_and_subtabs(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const els = {};
+const mk = (id) => {
+  const cls = new Set();
+  return {
+    id, style: {}, textContent: '', innerHTML: '', value: '',
+    classList: {
+      toggle(c, force) { force ? cls.add(c) : cls.delete(c); },
+      contains(c) { return cls.has(c); }
+    },
+    hasActive() { return cls.has('active'); }
+  };
+};
+['marketTickerStrip',
+ 'anSubTab_POOLS','anSubTab_RANKINGS','anSubTab_HISTORY',
+ 'anSubPanel_POOLS','anSubPanel_RANKINGS','anSubPanel_HISTORY',
+ 'etfSubTab_LIST','etfSubTab_OVERVIEW','etfSubTab_CHARTS','etfSubTab_AI',
+ 'etfSubPanel_LIST','etfSubPanel_OVERVIEW','etfSubPanel_CHARTS','etfSubPanel_AI'
+].forEach(id => { els[id] = mk(id); });
+const ctx = {
+  console,
+  document: { getElementById: (id) => els[id] || null },
+  location: { hash: '', protocol: 'https:' },
+  setTimeout, clearTimeout,
+};
+ctx.window = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '03-navigation.js'), 'utf8'), ctx);
+vm.runInContext(`STATE = {
+  generated_at: '2026-12-19 00:15:00 <xss>',
+  live_indices: [{ index_name: '發行量加權股價指數', close_index: 23150.5, change_pct: 1.25 }],
+  etf_center: { etfs: [{ etf_code: '0050', live: { last_close: 196.4, change_pct: -0.51 } }] },
+  institutional_flows: [{ period_type: 'DAILY', total_3insti_billion: 184.2 }],
+  macro_latest: [{ metric_code: 'US_10Y_YIELD', cleaned_value: 4.35 }],
+  paper_portfolio: { state: { totals: { total_nav_twd: 1025000, cum_return_pct: 2.5 } } }
+};`, ctx);
+ctx.renderMarketTickerStrip();
+ctx.switchAnalysisSubTab('RANKINGS');
+ctx.switchEtfSubTab('AI');
+console.log(JSON.stringify({
+  tickerHtml: els.marketTickerStrip.innerHTML,
+  anPools: els.anSubPanel_POOLS.hasActive(),
+  anRankings: els.anSubPanel_RANKINGS.hasActive(),
+  etfList: els.etfSubPanel_LIST.hasActive(),
+  etfAi: els.etfSubPanel_AI.hasActive(),
+}));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertIn("23,150.5", out["tickerHtml"])
+        self.assertIn("0050", out["tickerHtml"])
+        self.assertIn("196.40", out["tickerHtml"])
+        self.assertIn("+184.2", out["tickerHtml"])
+        self.assertIn("4.35%", out["tickerHtml"])
+        self.assertIn("1,025,000", out["tickerHtml"])
+        self.assertNotIn("<xss>", out["tickerHtml"])
+        self.assertFalse(out["anPools"])
+        self.assertTrue(out["anRankings"])
+        self.assertFalse(out["etfList"])
+        self.assertTrue(out["etfAi"])
+
 
 if __name__ == "__main__":
     unittest.main()

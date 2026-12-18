@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>台灣資金流向互動式視覺研究中心｜Taiwan Capital Flow Visual Command Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <style>
 /* =====================================================================
    設計系統 (Design Tokens)
@@ -12,22 +15,23 @@
    - 字階：12.5 標籤 / 14 小內文 / 15 內文 / 17 卡片標題 / 20 區塊標題 / 28 大數字
    ===================================================================== */
 :root {
-  --bg-primary: #060a14;
-  --bg-secondary: #0c1322;
-  --bg-card: #10182b;
-  --bg-card-hover: #15213a;
-  --bg-elevated: rgba(16, 25, 44, 0.86);
-  --bg-inset: #080e1c;
-  --border: #1e2d4d;
-  --border-soft: #16223b;
-  --glass-border: rgba(148, 163, 184, 0.14);
-  --shadow-card: 0 10px 28px rgba(2, 6, 23, 0.45);
-  --glow-blue: rgba(56, 189, 248, 0.18);
-  --glow-emerald: rgba(16, 185, 129, 0.18);
+  --bg-primary: #090b10;
+  --bg-secondary: #0d1017;
+  --bg-card: #0f131b;
+  --bg-card-hover: #141925;
+  --bg-elevated: #121722;
+  --bg-inset: #0a0d14;
+  --border: #1e2433;
+  --border-soft: #171c28;
+  --border-strong: #2d374d;
+  --glass-border: rgba(148, 163, 184, 0.12);
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --glow-blue: rgba(56, 189, 248, 0.16);
+  --glow-emerald: rgba(16, 185, 129, 0.16);
   --text-primary: #f1f5f9;
   --text-body: #cbd5e1;
-  --text-secondary: #94a3b8;
-  --text-muted: #7e90ad;
+  --text-secondary: #8b95a9;
+  --text-muted: #647087;
   --accent-blue: #38bdf8;
   --accent-emerald: #10b981;
   --accent-deep-green: #059669;
@@ -36,63 +40,68 @@
   --accent-orange: #f59e0b;
   --accent-red: #f43f5e;
   --accent-purple: #a855f7;
-  --radius: 14px;
-  --radius-sm: 9px;
+  --font-sans: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 10px;
+  --radius-sm: 7px;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+html { scroll-behavior: smooth; scroll-padding-top: 96px; }
 body {
-  font-family: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", -apple-system, sans-serif;
+  font-family: var(--font-sans);
   background-color: var(--bg-primary);
   background-image:
-    radial-gradient(ellipse 60% 35% at 12% 0%, rgba(56, 189, 248, 0.075) 0%, transparent 65%),
-    radial-gradient(ellipse 55% 30% at 88% 4%, rgba(16, 185, 129, 0.055) 0%, transparent 60%),
-    linear-gradient(180deg, rgba(12, 19, 34, 0.4) 0%, rgba(6, 10, 20, 0) 320px);
+    radial-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px),
+    radial-gradient(ellipse 65% 28% at 18% 0%, rgba(56, 189, 248, 0.055) 0%, transparent 65%);
+  background-size: 24px 24px, 100% 100%;
   color: var(--text-primary);
-  line-height: 1.62;
-  font-size: 14.5px;
+  line-height: 1.6;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
-/* 自訂深色科技感捲軸 */
-::-webkit-scrollbar { width: 9px; height: 9px; }
-::-webkit-scrollbar-track { background: #080d18; }
-::-webkit-scrollbar-thumb { background: #243558; border-radius: 5px; }
+/* 自訂深色終端捲軸 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: #090b10; }
+::-webkit-scrollbar-thumb { background: #222938; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #38bdf8; }
 
-/* ---------- 頂部導覽列：單列、精簡 ---------- */
+/* ---------- 頂部導覽列：極簡金融終端單列 ---------- */
 header {
-  background: rgba(10, 16, 30, 0.92);
+  background: rgba(9, 11, 16, 0.92);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
-  padding: 9px 28px;
+  padding: 8px 24px;
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 20px;
+  min-height: 54px;
   position: sticky;
   top: 0;
   z-index: 200;
 }
-.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-logo {
-  width: 34px; height: 34px; flex-shrink: 0;
-  border-radius: 9px;
+  width: 30px; height: 30px; flex-shrink: 0;
+  border-radius: 7px;
   display: grid; place-items: center;
-  background: linear-gradient(135deg, #0ea5e9, #10b981);
-  color: #04121f; font-weight: 800; font-size: 13px; letter-spacing: -0.5px;
+  background: #131b2c;
+  border: 1px solid var(--border-strong);
+  color: #38bdf8; font-weight: 800; font-size: 12px; letter-spacing: -0.5px;
+  font-family: var(--font-mono);
 }
 .brand-title {
-  font-size: 16.5px;
+  font-size: 15.5px;
   font-weight: 700;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
   color: var(--text-primary);
   display: flex;
   align-items: center;
   gap: 8px;
   white-space: nowrap;
 }
-.brand-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; white-space: nowrap; }
+.brand-sub { font-size: 11px; color: var(--text-muted); margin-top: 0; white-space: nowrap; font-family: var(--font-mono); letter-spacing: 0.2px; }
 .live-dot {
   display: inline-flex; align-items: center; gap: 5px;
   font-size: 11px; font-weight: 700; letter-spacing: 0.6px;
@@ -114,28 +123,135 @@ body.reduced-motion .live-dot::before { animation: none; }
   gap: 2px;
 }
 .mode-btn {
-  padding: 6px 14px;
-  border-radius: 8px;
-  font-size: 13.5px;
+  padding: 5px 13px;
+  border-radius: 7px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   color: var(--text-secondary);
   border: 1px solid transparent;
   background: transparent;
-  transition: color .15s, background .15s, box-shadow .15s, border-color .15s;
+  transition: color .15s, background .15s, border-color .15s;
   white-space: nowrap;
   display: inline-flex; align-items: center; gap: 6px;
 }
 .mode-btn .mode-no {
-  font-size: 11px; font-weight: 700; opacity: .7;
-  border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; line-height: 1.5;
+  font-family: var(--font-mono);
+  font-size: 10.5px; font-weight: 700; opacity: .65;
+  border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; line-height: 1.45;
 }
-.mode-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.05); }
-.mode-btn.active-A { background: rgba(16,185,129,.16); color: #5eead4; border-color: rgba(16,185,129,.5); box-shadow: 0 0 14px rgba(16,185,129,.14); }
-.mode-btn.active-B { background: rgba(56,189,248,.16); color: #7dd3fc; border-color: rgba(56,189,248,.5); box-shadow: 0 0 14px rgba(56,189,248,.14); }
-.mode-btn.active-C { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.5); box-shadow: 0 0 14px rgba(168,85,247,.14); }
-.mode-btn.active-ETF { background: rgba(245,158,11,.16); color: #fcd34d; border-color: rgba(245,158,11,.55); box-shadow: 0 0 14px rgba(245,158,11,.14); }
-.mode-btn.active-PORT { background: rgba(16,185,129,.20); color: #34d399; border-color: rgba(16,185,129,.6); box-shadow: 0 0 14px rgba(16,185,129,.18); }
+.mode-btn:hover { color: #f8fafc; background: rgba(255, 255, 255, 0.04); }
+.mode-btn.active-A,
+.mode-btn.active-B,
+.mode-btn.active-C,
+.mode-btn.active-ETF {
+  background: #161d2b;
+  color: #f8fafc;
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.mode-btn.active-PORT {
+  background: #122120;
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.mode-btn[class*="active-"] .mode-no { opacity: 1; color: var(--accent-blue); }
+.mode-btn.active-PORT .mode-no { color: var(--accent-light-green); }
+
+/* 頂部即時行情條 (Persistent Live Market Ticker Strip) */
+.ticker-strip {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  background: #0b0e15;
+  border-bottom: 1px solid var(--border);
+  padding: 0 24px;
+  min-height: 36px;
+  scrollbar-width: none;
+}
+.ticker-strip::-webkit-scrollbar { display: none; }
+.ticker-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-right: 1px solid var(--border-soft);
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.ticker-item:first-child { padding-left: 0; }
+.ticker-item:last-child { border-right: none; margin-left: auto; padding-right: 0; }
+.ticker-item.is-link { cursor: pointer; transition: background 0.15s; border-radius: 4px; }
+.ticker-item.is-link:hover { background: rgba(56, 189, 248, 0.06); color: var(--text-primary); }
+.tk-label { color: var(--text-muted); font-weight: 600; font-size: 11.5px; letter-spacing: 0.2px; }
+.tk-val { font-family: var(--font-mono); font-weight: 700; color: var(--text-primary); font-size: 12.5px; }
+.tk-chg { font-family: var(--font-mono); font-weight: 600; font-size: 11.5px; }
+
+/* 統一二級子分頁導覽列 (.subtab-bar / .subtab-btn / .subtab-panel) */
+.subtab-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.subtab-bar::-webkit-scrollbar { display: none; }
+.subtab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 10px 16px;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.subtab-btn:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.025); }
+.subtab-btn.active { color: #f8fafc; border-bottom-color: var(--accent-blue); }
+.subtab-btn .st-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  margin-left: 6px;
+}
+.subtab-panel { display: none; }
+.subtab-panel.active { display: block; animation: fadeTabIn 0.16s ease-out; }
+@keyframes fadeTabIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+body.reduced-motion .subtab-panel.active { animation: none; }
+
+/* 終端折疊手風琴 (<details class="terminal-accordion">) */
+.terminal-accordion {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 16px;
+  margin-bottom: 16px;
+}
+.terminal-accordion summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-body);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+}
+.terminal-accordion summary::-webkit-details-marker { display: none; }
+.terminal-accordion summary::before { content: "▸"; color: var(--accent-blue); font-size: 12px; }
+.terminal-accordion[open] summary { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft); color: var(--text-primary); }
+.terminal-accordion[open] summary::before { content: "▾"; }
 .mode-btn[class*="active-"] .mode-no { opacity: 1; }
 
 .header-controls { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; margin-left: auto; }
@@ -212,18 +328,18 @@ body.reduced-motion .live-dot::before { animation: none; }
 
 main { padding: 24px 28px 72px 28px; width: 96vw; max-width: 1760px; margin: 0 auto; }
 
-/* ---------- 各層頁首條 (Layer Hero) ---------- */
+/* ---------- 各層頁首條 (Layer Hero - 精簡單行終端標頭) ---------- */
 .layer-hero {
-  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-  padding: 16px 20px; margin-bottom: 22px;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 12px 16px; margin-bottom: 14px;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-left: 4px solid var(--hero-accent, var(--accent-blue));
+  border-left: 2px solid var(--hero-accent, var(--accent-blue));
   border-radius: var(--radius);
 }
-.layer-hero .lh-title { font-size: 18px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.layer-hero .lh-sub { font-size: 14px; color: var(--text-secondary); margin-top: 3px; max-width: 78ch; }
-.layer-hero .lh-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.layer-hero .lh-title { font-size: 16.5px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.layer-hero .lh-sub { font-size: 13px; color: var(--text-secondary); margin-top: 2px; max-width: 78ch; }
+.layer-hero .lh-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- 下一步導覽卡 ---------- */
 .next-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 8px; }
@@ -237,41 +353,42 @@ main { padding: 24px 28px 72px 28px; width: 96vw; max-width: 1760px; margin: 0 a
 .next-step .ns-title { font-size: 16.5px; font-weight: 700; margin: 3px 0 4px; color: var(--text-primary); }
 .next-step .ns-desc { font-size: 13.5px; color: var(--text-secondary); line-height: 1.55; }
 
-/* ---------- 區塊標題：統一階層（左側色條＋標題＋一行說明） ---------- */
+/* ---------- 區塊標題：收斂極簡階層 ---------- */
 .etf-section-banner, .section-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   flex-wrap: wrap;
-  gap: 12px;
-  margin: 44px 0 18px 0;
-  padding: 0 0 0 14px;
-  border-left: 4px solid var(--accent-blue);
-  border-bottom: none;
+  gap: 10px;
+  margin: 28px 0 14px 0;
+  padding: 0 0 8px 0;
+  border-left: none;
+  border-bottom: 1px solid var(--border-soft);
 }
-.section-head:first-child { margin-top: 8px; }
+.section-head:first-child { margin-top: 4px; }
 .etf-section-title, .section-title {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--text-primary);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
   line-height: 1.35;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   flex-wrap: wrap;
 }
 .etf-section-sub, .section-desc {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
-  margin-top: 4px;
+  margin-top: 3px;
   max-width: 90ch;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 .sec-no {
   display: inline-grid; place-items: center;
-  min-width: 26px; height: 26px; padding: 0 7px; border-radius: 7px;
-  background: rgba(56,189,248,.14); color: #7dd3fc; font-size: 13px; font-weight: 700;
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 5px;
+  font-family: var(--font-mono);
+  background: #151d2e; border: 1px solid var(--border-strong); color: var(--accent-blue); font-size: 12px; font-weight: 700;
 }
 
 /* ---------- ETF 專屬 ---------- */
@@ -290,16 +407,18 @@ main { padding: 24px 28px 72px 28px; width: 96vw; max-width: 1760px; margin: 0 a
 .etf-clean-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
   border-radius: var(--radius);
-  padding: 20px 22px;
-  transition: border-color 0.2s, background 0.2s;
+  padding: 18px 20px;
+  transition: border-color 0.16s, background 0.16s;
 }
-.etf-clean-card:hover { border-color: #33476f; }
+.etf-clean-card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
 .etf-hero-num {
-  font-size: 28px;
-  font-weight: 800;
+  font-family: var(--font-mono);
+  font-size: 25px;
+  font-weight: 700;
   line-height: 1.2;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.4px;
 }
 .etf-verdict-box {
   background: var(--bg-inset);
@@ -437,34 +556,38 @@ main { padding: 24px 28px 72px 28px; width: 96vw; max-width: 1760px; margin: 0 a
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 20px 22px;
-  margin-bottom: 22px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
 }
 .pulse-hero-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .pulse-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
+@media (max-width: 1120px) { .pulse-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .pulse-grid { grid-template-columns: minmax(0, 1fr); } }
 .pulse-pill {
   background: var(--bg-inset);
   border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 8px;
+  padding: 12px 14px;
   transition: border-color 0.15s, background 0.15s;
   cursor: pointer;
 }
-.pulse-pill:hover { border-color: var(--accent-blue); background: #0d1730; }
-.pulse-q { font-size: 12.5px; color: var(--text-muted); font-weight: 600; letter-spacing: .2px; }
-.pulse-a { font-size: 16.5px; font-weight: 700; margin: 5px 0 6px; color: var(--text-primary); line-height: 1.4; }
-.pulse-sub { font-size: 13.5px; color: var(--text-secondary); line-height: 1.6; }
+.pulse-pill:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+.pulse-q-row { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+.pulse-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.pulse-q { font-size: 12px; color: var(--text-muted); font-weight: 600; letter-spacing: .1px; }
+.pulse-a { font-size: 15px; font-weight: 700; margin: 2px 0 4px; color: var(--text-primary); line-height: 1.4; }
+.pulse-sub { font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
 
 /* 八大台灣資金總覽卡片 */
 .grid-8cards {
@@ -487,7 +610,7 @@ main { padding: 24px 28px 72px 28px; width: 96vw; max-width: 1760px; margin: 0 a
 .vital-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
 .vital-label { font-size: 15px; font-weight: 600; color: var(--text-secondary); }
 .vital-status-tag { padding: 3px 11px; border-radius: 20px; font-size: 12.5px; font-weight: 600; }
-.vital-number { font-size: 28px; font-weight: 800; color: var(--text-primary); margin: 6px 0 2px 0; letter-spacing: -0.3px; }
+.vital-number { font-family: var(--font-mono); font-size: 25px; font-weight: 700; color: var(--text-primary); margin: 6px 0 2px 0; letter-spacing: -0.4px; }
 .vital-plain { font-size: 14.5px; color: var(--text-body); margin-top: 8px; line-height: 1.65; }
 .vital-footer {
   display: flex;
@@ -871,28 +994,32 @@ tr:hover td { background: rgba(56, 189, 248, 0.045); }
 /* 模式區塊控制與專業分頁列 */
 .pro-nav-tabs {
   display: flex;
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 4px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0;
   overflow-x: auto;
   gap: 2px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
+  scrollbar-width: none;
 }
+.pro-nav-tabs::-webkit-scrollbar { display: none; }
 .pro-tab {
-  padding: 8px 14px;
+  padding: 9px 13px;
   cursor: pointer;
   color: var(--text-secondary);
   font-weight: 600;
-  border-radius: 8px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
   white-space: nowrap;
-  font-size: 14px;
-  transition: color 0.15s, background 0.15s;
+  font-size: 13px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
-.pro-tab .pt-no { font-size: 11.5px; opacity: .6; margin-right: 6px; font-weight: 700; }
-.pro-tab:hover { color: #fff; background: rgba(255,255,255,.05); }
-.pro-tab.active { color: #e9d5ff; background: rgba(168,85,247,.16); box-shadow: inset 0 0 0 1px rgba(168,85,247,.5); }
-.pro-tab.active .pt-no { opacity: 1; }
+.pro-tab .pt-no { font-family: var(--font-mono); font-size: 11px; opacity: .55; margin-right: 5px; font-weight: 700; }
+.pro-tab:hover { color: #f8fafc; background: rgba(255,255,255,.025); }
+.pro-tab.active { color: #f8fafc; background: transparent; box-shadow: none; border-bottom-color: var(--accent-blue); }
+.pro-tab.active .pt-no { opacity: 1; color: var(--accent-blue); }
 .pro-panel { display: none; }
 .pro-panel.active { display: block; }
 
@@ -1612,35 +1739,36 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
    長天期模擬投組中心 (.pp-*)
    ===================================================================== */
 .pp-banner {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.08));
-  border: 1px solid rgba(16, 185, 129, 0.34);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent-emerald);
   border-radius: var(--radius);
-  padding: 16px 20px;
-  margin-bottom: 18px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
 }
-.pp-banner-title { font-size: 17px; font-weight: 800; color: #f8fafc; }
-.pp-banner-sub { font-size: 13.5px; color: var(--text-body); margin-top: 4px; line-height: 1.55; }
+.pp-banner-title { font-size: 16px; font-weight: 700; color: #f8fafc; }
+.pp-banner-sub { font-size: 12.5px; color: var(--text-secondary); margin-top: 3px; line-height: 1.5; }
 .pp-kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 14px;
-  margin-bottom: 18px;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 .pp-kpi-card {
-  background: var(--bg-elevated);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px 16px;
-  box-shadow: var(--shadow-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
-.pp-kpi-label { font-size: 12.5px; color: var(--text-secondary); font-weight: 600; margin-bottom: 6px; }
-.pp-kpi-val { font-size: 22px; font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.pp-kpi-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
+.pp-kpi-label { font-size: 12px; color: var(--text-secondary); font-weight: 600; margin-bottom: 5px; }
+.pp-kpi-val { font-family: var(--font-mono); font-size: 21px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
+.pp-kpi-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; font-family: var(--font-mono); }
 .pp-badge {
   display: inline-flex;
   align-items: center;
@@ -1758,24 +1886,27 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
       </div>
     </div>
 
-    <!-- 五大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 投資決策中心 / 模擬投組) -->
+    <!-- 五大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 決策 / 模擬投組) -->
     <div class="mode-switcher" role="tablist">
       <button id="btnModeA" class="mode-btn active-A" onclick="setAppMode('A')"><span class="mode-no">1</span>動態地圖</button>
       <button id="btnModeB" class="mode-btn" onclick="setAppMode('B')"><span class="mode-no">2</span>研究分析</button>
       <button id="btnModeC" class="mode-btn" onclick="setAppMode('C')"><span class="mode-no">3</span>專業數據</button>
-      <button id="btnModeETF" class="mode-btn" onclick="setAppMode('ETF')">ETF 決策中心</button>
-      <button id="btnModePORT" class="mode-btn" onclick="setAppMode('PORT')">💼 模擬投組</button>
+      <button id="btnModeETF" class="mode-btn" onclick="setAppMode('ETF')"><span class="mode-no">4</span>ETF 決策</button>
+      <button id="btnModePORT" class="mode-btn" onclick="setAppMode('PORT')"><span class="mode-no">5</span>模擬投組</button>
     </div>
 
     <div class="header-controls">
-      <span id="dataProvenanceBadge" class="badge badge-grade-C" style="cursor:help;" title="" role="button" tabindex="0">資料來源判定中…</span>
+      <span id="dataProvenanceBadge" class="badge badge-grade-C" style="cursor:help;" title="" role="button" tabindex="0">資料判定中</span>
       <span id="activeModelBadge" class="badge badge-grade-B">模型 v1.0.0</span>
-      <button id="motionToggleBtn" class="btn btn-outline btn-sm" onclick="toggleReducedMotion()" title="開關桑基圖資金流動畫">✨ 動畫</button>
-      <button class="btn btn-sm" onclick="probeLiveSources()">🔄 同步資料</button>
+      <button id="motionToggleBtn" class="btn btn-outline btn-sm" onclick="toggleReducedMotion()" title="開關桑基圖資金流動畫">動畫</button>
+      <button class="btn btn-sm" onclick="probeLiveSources()">🔄 同步</button>
     </div>
   </header>
 
-  <!-- 智慧型快速定位次導覽列 (依當前所在模式動態切換跳轉錨點) -->
+  <!-- 頂部常駐即時市場行情條 (Persistent Live Market Ticker Strip) -->
+  <div id="marketTickerStrip" class="ticker-strip" aria-label="即時市場行情條"></div>
+
+  <!-- 智慧型快速定位次導覽列 (首頁使用；其餘分頁改由專屬 Sub-Tabs 切換) -->
   <div id="globalQuickJumpBar" class="quick-jump-bar"></div>
 
   <!-- 右下角懸浮回到頂部按鈕 -->
@@ -1995,69 +2126,73 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
     <div id="layer2AnalysisSection" style="display:none;">
       <div class="layer-hero" style="--hero-accent:#38bdf8;">
         <div>
-          <div class="lh-title"><span class="badge badge-lvl3">第二層</span>研究分析中心</div>
-          <div class="lh-sub">把首頁地圖上的資金變化，拆解為白話原因、潛力排行、趨勢故事與個股觀察名單</div>
+          <div class="lh-title"><span class="badge badge-lvl3">研究分析中心</span>台灣八大資金池、潛力產業排行與歷史輪動</div>
         </div>
         <div class="lh-actions">
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('C')">專業數據與回測 ➔</button>
+          <button class="btn btn-outline btn-sm" onclick="setAppMode('C')">前往專業數據 ➔</button>
         </div>
       </div>
 
-      <!-- 1. 八大台灣資金總覽卡片 -->
-      <div class="section-head" style="margin-top:8px;">
-        <div>
-          <div class="section-title"><span class="sec-no">1</span>台灣八大資金池</div>
-          <div class="section-desc">央行貨幣、銀行借貸、外資、內資、債券、房地產與企業擴產——點擊卡片展開 AI 白話六問</div>
-        </div>
-      </div>
-      <div id="eightVitalCardsGrid" class="grid-8cards"></div>
+      <nav class="subtab-bar" role="tablist" aria-label="研究分析子分頁">
+        <button id="anSubTab_POOLS" class="subtab-btn active" onclick="switchAnalysisSubTab('POOLS')">八大資金池<span class="st-badge">8</span></button>
+        <button id="anSubTab_RANKINGS" class="subtab-btn" onclick="switchAnalysisSubTab('RANKINGS')">產業排行榜<span class="st-badge">6</span></button>
+        <button id="anSubTab_HISTORY" class="subtab-btn" onclick="switchAnalysisSubTab('HISTORY')">市場變化與歷史對照</button>
+      </nav>
 
-      <!-- 2. 六大產業趨勢排行榜 (嚴格區分「目前最熱門」與「可能即將轉強」) -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">2</span>六大產業趨勢排行榜</div>
-          <div class="section-desc">嚴格區分「目前最熱門」與「★ 可能即將轉強」——近期漲幅大不代表未來最有潛力</div>
+      <div id="anSubPanel_POOLS" class="subtab-panel active">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">1</span>台灣八大資金池</div>
+            <div class="section-desc">央行貨幣、銀行借貸、外資、內資、債券、房地產與企業擴產——點擊卡片展開 AI 白話六問</div>
+          </div>
         </div>
+        <div id="eightVitalCardsGrid" class="grid-8cards"></div>
       </div>
-      <div id="sixLeaderboardsGrid" class="leaderboards-grid"></div>
 
-      <!-- 3. 「市場正在發生什麼事」產業趨勢故事模式 -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">3</span>市場正在發生什麼事？</div>
-          <div class="section-desc">上方「本週變化」由資料自動產生；四篇手寫趨勢故事收在下方折疊區</div>
+      <div id="anSubPanel_RANKINGS" class="subtab-panel">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">2</span>六大產業趨勢排行榜</div>
+            <div class="section-desc">嚴格區分「目前最熱門」與「★ 可能即將轉強」——近期漲幅大不代表未來最有潛力</div>
+          </div>
         </div>
+        <div id="sixLeaderboardsGrid" class="leaderboards-grid"></div>
       </div>
-      <div id="weeklyChangesBox"></div>
-      <details style="margin-top:14px;">
-        <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">📁 手寫存檔：四篇趨勢故事（2026-11-21 前後撰寫，不會隨資料更新）</summary>
-        <div id="trendStoriesGrid" class="stories-grid" style="margin-top:12px;"></div>
-      </details>
 
-      <!-- 4. 時間軸當期四維度詳細解析面板 -->
-      <div class="section-head">
-        <div>
-          <div class="section-title"><span class="sec-no">4</span>歷史輪動四維度對照</div>
-          <div class="section-desc">隨首頁時間軸切換：資金流向、湧入產業、撤退產業與重要事件</div>
+      <div id="anSubPanel_HISTORY" class="subtab-panel">
+        <div class="section-head" style="margin-top:0;">
+          <div>
+            <div class="section-title"><span class="sec-no">3</span>市場正在發生什麼事？</div>
+            <div class="section-desc">上方「本週變化」由資料自動產生；四篇手寫趨勢故事收在下方折疊區</div>
+          </div>
         </div>
+        <div id="weeklyChangesBox"></div>
+        <details class="terminal-accordion" style="margin-top:14px;">
+          <summary>手寫存檔：四篇趨勢故事（2026-11-21 前後撰寫，不會隨資料更新）</summary>
+          <div id="trendStoriesGrid" class="stories-grid" style="margin-top:12px;"></div>
+        </details>
+
+        <div class="section-head">
+          <div>
+            <div class="section-title"><span class="sec-no">4</span>歷史輪動四維度對照</div>
+            <div class="section-desc">隨首頁時間軸切換：資金流向、湧入產業、撤退產業與重要事件</div>
+          </div>
+        </div>
+        <div id="timelineSnapshotPanel" class="grid-4"></div>
       </div>
-      <div id="timelineSnapshotPanel" class="grid-4"></div>
     </div>
 
     <!-- =====================================================================
          【第三層：專業數據、回測驗證與模型治理中心 (Layer 3: Professional Data & Governance)】
          保留 100% 原始數據表、1,989家檢索、權重與門檻動態調整、前瞻追蹤回測、固定研究報告與資料字典
          ===================================================================== -->
-    <div id="proResearchSection" style="display:none; margin-top: 10px;">
+    <div id="proResearchSection" style="display:none; margin-top: 4px;">
       <div class="layer-hero" style="--hero-accent:#a855f7;">
         <div>
-          <div class="lh-title"><span class="badge badge-lvl2">第三層</span>專業數據與模型治理</div>
-          <div class="lh-sub">SQLite 原生資料表、1,989 家上市櫃檢索、五維權重／門檻動態重算、前瞻追蹤回測與資料字典</div>
+          <div class="lh-title"><span class="badge badge-lvl2">專業數據與模型治理</span>SQLite 原生表、1,989 家上市櫃檢索、回測與系統品質SLA</div>
         </div>
         <div class="lh-actions">
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('B')">⬅ 研究分析</button>
+          <button class="btn btn-outline btn-sm" onclick="switchProTab('pro-governance', document.querySelectorAll('#proResearchSection .pro-tab')[9])">系統治理與資料字典</button>
         </div>
       </div>
 
@@ -2071,39 +2206,38 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
         <div class="pro-tab" onclick="switchProTab('pro-scenarios', this)"><span class="pt-no">07</span>情境分析</div>
         <div class="pro-tab" onclick="switchProTab('pro-reports', this)"><span class="pt-no">08</span>固定研究報告</div>
         <div class="pro-tab" onclick="switchProTab('pro-backtest', this)"><span class="pt-no">09</span>前瞻追蹤回測</div>
-        <div class="pro-tab" onclick="switchProTab('pro-governance', this)"><span class="pt-no">10</span>資料品質與治理</div>
+        <div class="pro-tab" onclick="switchProTab('pro-governance', this)"><span class="pt-no">10</span>系統治理</div>
       </nav>
 
       <!-- PRO TAB 1: 產業五維評分與動態權重 -->
       <section id="pro-rotation" class="pro-panel active">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-title" style="margin-bottom: 10px;">PART 4：產業研究評分模型權重設定（動態重算並保存SQLite版本）</div>
-            <div class="weight-input-grid" style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 10px;">
-              <div><label style="font-size:12px;color:var(--text-secondary);">資金流向 (%)</label><input type="number" id="w_cap" aria-label="資金流向權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">產業基本面 (%)</label><input type="number" id="w_fun" aria-label="產業基本面權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">未來成長性 (%)</label><input type="number" id="w_gro" aria-label="未來成長性權重 (%)" value="20" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">法人布局 (%)</label><input type="number" id="w_ins" aria-label="法人布局權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
-              <div><label style="font-size:12px;color:var(--text-secondary);">估值合理性 (%)</label><input type="number" id="w_val" aria-label="估值合理性權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
-            </div>
-            <div class="weight-action-row" style="display:flex; gap:10px; align-items:center;">
-              <input type="text" id="w_reason" aria-label="權重調整理由" placeholder="輸入權重調整理由（將寫入模型版本歷史紀錄）..." style="flex:1;" />
-              <button class="btn" onclick="submitNewWeights()">套用權重並重算排名</button>
-            </div>
-            <div id="weightStatusMsg" style="font-size:12px; color:var(--accent-emerald); margin-top:6px;"></div>
+        <details class="terminal-accordion">
+          <summary>⚙️ 模型五維權重設定與動態重算（點擊展開管理表單）</summary>
+          <div class="weight-input-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 10px;">
+            <div><label style="font-size:12px;color:var(--text-secondary);">資金流向 (%)</label><input type="number" id="w_cap" aria-label="資金流向權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">產業基本面 (%)</label><input type="number" id="w_fun" aria-label="產業基本面權重 (%)" value="25" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">未來成長性 (%)</label><input type="number" id="w_gro" aria-label="未來成長性權重 (%)" value="20" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">法人布局 (%)</label><input type="number" id="w_ins" aria-label="法人布局權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
+            <div><label style="font-size:12px;color:var(--text-secondary);">估值合理性 (%)</label><input type="number" id="w_val" aria-label="估值合理性權重 (%)" value="15" min="0" max="100" style="width:100%;" /></div>
           </div>
-          <div class="card">
-            <div class="card-title" style="margin-bottom: 8px;">排序基準與產業大類篩選</div>
-            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
-              <span>排序基準：</span>
+          <div class="weight-action-row" style="display:flex; gap:10px; align-items:center;">
+            <input type="text" id="w_reason" aria-label="權重調整理由" placeholder="輸入權重調整理由（將寫入模型版本歷史紀錄）..." style="flex:1;" />
+            <button class="btn" onclick="submitNewWeights()">套用權重並重算排名</button>
+          </div>
+          <div id="weightStatusMsg" style="font-size:12px; color:var(--accent-emerald); margin-top:6px;"></div>
+        </details>
+        <div class="card" style="margin-bottom: 14px; padding: 12px 16px;">
+          <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; justify-content:space-between;">
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:13px; color:var(--text-secondary);">排序基準：</span>
               <select id="rotationSortMode" onchange="renderIndustryTable()">
                 <option value="total_weighted_score">綜合加權總分 (0~100分)</option>
                 <option value="short_term_momentum_score">短期資金動能分數 (1~3個月)</option>
                 <option value="mid_term_fundamental_score">中期基本面分數 (3~12個月)</option>
                 <option value="long_term_structural_score">長期結構成長分數 (12~24個月)</option>
-                <option value="rev_yoy_pct">2026年10月營收年增率 (%)</option>
+                <option value="rev_yoy_pct">最新月營收年增率 (%)</option>
               </select>
-              <span>產業大類：</span>
+              <span style="font-size:13px; color:var(--text-secondary);">產業大類：</span>
               <select id="rotationCatFilter" onchange="renderIndustryTable()">
                 <option value="ALL">全部產業 (14大分類)</option>
                 <option value="科技">科技</option>
@@ -2112,12 +2246,15 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
                 <option value="其他">其他</option>
               </select>
             </div>
-            <p style="font-size:12px; color:var(--text-secondary);">
-              • 強制防呆：若次產業異質性過高或缺失資料比例 &gt; 35%，系統自動標示為 <span class="badge badge-unratable">不可評分 (Unratable)</span> 並列於榜尾，絕不硬排名。
-            </p>
+            <div class="export-bar" style="margin:0;" role="group" aria-label="匯出產業排行">
+              <button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesCsv()" title="匯出產業排行與五維分數、證據為 CSV">⬇ CSV</button>
+              <button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesPng()" title="產生可分享的排行榜圖片">🖼 PNG</button>
+            </div>
           </div>
+          <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">
+            強制防呆：若次產業異質性過高或缺失資料比例 &gt; 35%，系統自動標示為 <span class="badge badge-unratable">不可評分 (Unratable)</span> 並列於榜尾，絕不硬排名。
+          </p>
         </div>
-        <div class="export-bar" role="group" aria-label="匯出產業排行"><span>匯出目前畫面（含篩選與排序）：</span><button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesCsv()" title="匯出產業排行與五維分數、證據為 CSV">⬇ CSV (Excel)</button><button class="btn btn-outline btn-sm export-btn" onclick="exportIndustriesPng()" title="產生可分享的排行榜圖片">🖼 排行榜圖片 (PNG)</button></div>
         <div id="weightSensitivityCard" class="card" style="display:none; margin-bottom:12px;"></div>
         <div id="thresholdSensitivityCard" class="card" style="display:none; margin-bottom:12px;"></div>
         <div id="industryRotationTableWrap" class="card" style="overflow-x:auto;">
@@ -2130,7 +2267,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
                 <th>綜合總分<br/>(信心/缺失率)</th>
                 <th>五維分項分數<br/>(資/基/成/法/估)</th>
                 <th>短/中/長期<br/>獨立分數</th>
-                <th>市場相對強弱與10月營收(含全市場匯總)</th>
+                <th>市場相對強弱與最新月營收(含全市場匯總)</th>
                 <th>支持證據 / 反方證據 / 失效條件</th>
               </tr>
             </thead>
@@ -2192,13 +2329,13 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
                 <th>代號 / 名稱</th>
                 <th>市場 / 官方產業別</th>
                 <th>本系統映射產業</th>
-                <th>115年10月(2026-10)<br/>當月營收 (億元)</th>
+                <th>最新月<br/>當月營收 (億元)</th>
                 <th>營收月增<br/>MoM (%)</th>
                 <th>營收年增<br/>YoY (%)</th>
                 <th>累計營收<br/>YoY (%)</th>
                 <th>本益比 (P/E)<br/>股價淨值比 (P/B)</th>
                 <th>現金殖利率<br/>(%)</th>
-                <th>最新交易日(11/20) 三大法人買賣超股數</th>
+                <th>最新交易日三大法人買賣超股數</th>
               </tr>
             </thead>
             <tbody id="liveTopCompaniesBody"></tbody>
@@ -2208,8 +2345,8 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
 
       <!-- PRO TAB 3: 趨勢預警引擎與門檻設定 -->
       <section id="pro-warnings" class="pro-panel">
-        <div class="card" style="margin-bottom: 14px;">
-          <div class="card-title" style="margin-bottom: 8px;">動態調整預警門檻 (LEVEL 4 / LEVEL 3 / LEVEL 2 / LEVEL R) 並即時重算警示等級</div>
+        <details class="terminal-accordion">
+          <summary>⚙️ 動態調整預警門檻設定（LEVEL 4 / 3 / 2 / R，點擊展開）</summary>
           <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
             <div><label style="font-size:12px; color:var(--text-secondary);">LEVEL 4 總分 (&ge;)</label> <input type="number" id="th_lvl4" aria-label="LEVEL 4 總分門檻" value="80" style="width:70px;" /></div>
             <div><label style="font-size:12px; color:var(--text-secondary);">LEVEL 3 總分 (&ge;)</label> <input type="number" id="th_lvl3" aria-label="LEVEL 3 總分門檻" value="72" style="width:70px;" /></div>
@@ -2219,7 +2356,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
             <button class="btn btn-sm" onclick="submitNewThresholds()">套用預警門檻並寫入SQLite</button>
             <span id="thStatusMsg" style="font-size:12px; color:var(--accent-emerald);"></span>
           </div>
-        </div>
+        </details>
         <div style="margin-bottom:12px;">
           <span>預警等級篩選：</span>
           <select id="warningLevelFilter" onchange="renderWarnings()">
@@ -2393,103 +2530,98 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
          【🎯 ETF 投資決策中心 (台灣 ETF ＋ 美國 ETF)｜可讀性全面優化五區新版】
          嚴格遵循：大字體(15~16px內文 / 28~32px大數字 / 22~24px區域標題)、兩層式ETF卡片、五區首頁順序、語意色彩紀律與七大互動視覺化圖表
          ===================================================================== -->
-    <div id="etfDecisionCenterSection" style="display:none; margin-top: 8px;">
+    <div id="etfDecisionCenterSection" style="display:none; margin-top: 4px;">
       <!-- 頂部控制列：一般模式 vs 專業研究模式切換 -->
       <div class="layer-hero" style="--hero-accent:#f59e0b;">
         <div>
-          <div class="lh-title"><span class="badge badge-grade-C">ETF 投資決策中心</span>台灣 ETF ＋ 美國 ETF 雙軌決策</div>
-          <div class="lh-sub">將「長期配置（模型 A｜3～10 年）」與「短中期進場環境（模型 B｜1～12 個月）」分開評估。一般模式先看白話結論，專業模式展開完整數據。</div>
+          <div class="lh-title"><span class="badge badge-grade-C">ETF 投資決策中心</span>台灣 ETF ＋ 美國 ETF 雙軌決策（長期配置 模型 A × 短中期進場 模型 B）</div>
         </div>
         <div class="lh-actions">
           <div class="etf-mode-toggle" role="group" aria-label="閱讀模式">
             <button id="etfModeBtnSimple" class="on" onclick="setEtfDetailMode(false)">一般模式</button>
             <button id="etfModeBtnPro" onclick="setEtfDetailMode(true)">專業模式</button>
           </div>
-          <button class="btn btn-outline btn-sm" onclick="scrollToSectionId('argonMultiAgentCenterSection')">🤖 AI 研究團隊</button>
-          <button class="btn btn-outline btn-sm" onclick="setAppMode('A')">⬅ 動態經濟地圖</button>
         </div>
       </div>
 
-      <!-- ===================================================================
-           第一區：全球市場環境（台灣市場 / 美國市場 / 利率環境 / 全球資金流向）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#10b981; margin-top:8px;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">1</span>全球市場環境</div>
-          <div class="etf-section-sub">10 秒看懂台美市場、利率與資金狀況（每項數值標示資料期間與「即時／手寫」來源）</div>
-        </div>
-      </div>
-      <div id="etfSec1GlobalEnv" class="etf-grid-4"></div>
+      <nav class="subtab-bar" role="tablist" aria-label="ETF 決策中心子分頁">
+        <button id="etfSubTab_LIST" class="subtab-btn active" onclick="switchEtfSubTab('LIST')">ETF 研究清單<span class="st-badge">28</span></button>
+        <button id="etfSubTab_OVERVIEW" class="subtab-btn" onclick="switchEtfSubTab('OVERVIEW')">市場環境與白話摘要</button>
+        <button id="etfSubTab_CHARTS" class="subtab-btn" onclick="switchEtfSubTab('CHARTS')">比較圖表與投組診斷</button>
+        <button id="etfSubTab_AI" class="subtab-btn" onclick="switchEtfSubTab('AI')">Argon AI 研究團隊<span class="st-badge">6 Agents</span></button>
+      </nav>
 
-      <!-- ===================================================================
-           第二區：ETF 決策摘要（長期配置環境 / 短中期進場環境 / 值得研究 / 注意風險）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#f59e0b;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">2</span>ETF 決策摘要</div>
-          <div class="etf-section-sub">哪些值得研究、哪些風險偏高？模型 A 與模型 B 獨立判斷，標示長短線一致與分歧的標的</div>
+      <!-- ETF 子分頁 1（預設）：ETF 研究清單 -->
+      <div id="etfSubPanel_LIST" class="subtab-panel active">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">1</span>ETF 研究清單</div>
+            <div class="etf-section-sub">先看卡片上的 10 秒結論；需要細節時點「查看完整分析」原地展開成分股、配息拆解與歷史績效</div>
+          </div>
         </div>
-      </div>
-      <div id="etfSec2DecisionSummary" class="etf-grid-4"></div>
-
-      <!-- ===================================================================
-           第三區：ETF 研究清單（四大分類大頁籤 + 兩層式清爽大字體卡片）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#38bdf8;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">3</span>ETF 研究清單</div>
-          <div class="etf-section-sub">先看卡片上的 10 秒結論；需要細節時點「查看完整分析」原地展開成分股、配息拆解與歷史績效</div>
+        <div class="etf-toolbar">
+          <div class="etf-cat-tabs">
+            <button id="etfTab_TW" class="etf-cat-tab active" onclick="switchEtfMainTab('TW')">台灣 ETF</button>
+            <button id="etfTab_US" class="etf-cat-tab" onclick="switchEtfMainTab('US')">美國 ETF</button>
+            <button id="etfTab_BOND" class="etf-cat-tab" onclick="switchEtfMainTab('BOND')">債券與黃金</button>
+            <button id="etfTab_SECTOR" class="etf-cat-tab" onclick="switchEtfMainTab('SECTOR')">產業型與槓反</button>
+            <button id="etfTab_ALL" class="etf-cat-tab" onclick="switchEtfMainTab('ALL')">全部 28 檔</button>
+          </div>
+          <div class="etf-filters">
+            <select id="etfConclusionFilter" onchange="renderEtfLists()">
+              <option value="ALL">雙軌結論：全部</option>
+              <option value="DUAL_FAVORABLE">長短線一致順風</option>
+              <option value="DIVERGENCE">長短線分歧（長期佳、短期等待）</option>
+              <option value="CONCENTRATION">單一持股集中風險（如台積電 &gt; 50%）</option>
+              <option value="HIGH_RISK">風險偏高／不符配置角色</option>
+            </select>
+            <input type="text" id="etfSearchInput" aria-label="搜尋 ETF" placeholder="搜尋代號、名稱或成分股（0050 / VOO / 2330 / NVDA）" oninput="renderEtfLists()" />
+          </div>
         </div>
-      </div>
-      <div class="etf-toolbar">
-        <div class="etf-cat-tabs">
-          <button id="etfTab_TW" class="etf-cat-tab active" onclick="switchEtfMainTab('TW')">🇹🇼 台灣 ETF</button>
-          <button id="etfTab_US" class="etf-cat-tab" onclick="switchEtfMainTab('US')">🇺🇸 美國 ETF</button>
-          <button id="etfTab_BOND" class="etf-cat-tab" onclick="switchEtfMainTab('BOND')">🛡️ 債券與黃金</button>
-          <button id="etfTab_SECTOR" class="etf-cat-tab" onclick="switchEtfMainTab('SECTOR')">🔬 產業型與槓反</button>
-          <button id="etfTab_ALL" class="etf-cat-tab" onclick="switchEtfMainTab('ALL')">📋 全部 28 檔</button>
-        </div>
-        <div class="etf-filters">
-          <select id="etfConclusionFilter" onchange="renderEtfLists()">
-            <option value="ALL">雙軌結論：全部</option>
-            <option value="DUAL_FAVORABLE">🟢 長短線一致順風</option>
-            <option value="DIVERGENCE">🟠 長短線分歧（長期佳、短期等待）</option>
-            <option value="CONCENTRATION">🟠 單一持股集中風險（如台積電 &gt; 50%）</option>
-            <option value="HIGH_RISK">🔴 風險偏高／不符配置角色</option>
-          </select>
-          <input type="text" id="etfSearchInput" aria-label="搜尋 ETF" placeholder="搜尋代號、名稱或成分股（0050 / VOO / 2330 / NVDA）" oninput="renderEtfLists()" />
-        </div>
+        <div id="etfCardsGridContainer" class="etf-grid-2"></div>
+        <div id="etfMoreBar" class="etf-more-bar"></div>
       </div>
 
-      <!-- 兩欄超寬大字體 ETF 卡片容器 -->
-      <div id="etfCardsGridContainer" class="etf-grid-2"></div>
-      <div id="etfMoreBar" class="etf-more-bar"></div>
-
-      <!-- ===================================================================
-           第四區：AI 白話市場解讀（無金融術語，一眼看懂核心邏輯）
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#a855f7;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">4</span>AI 白話市場解讀</div>
-          <div class="etf-section-sub">用最容易理解的白話，回答當前 ETF 投資的四個關鍵問題</div>
+      <!-- ETF 子分頁 2：全球市場環境 + 決策摘要 + 白話解讀 -->
+      <div id="etfSubPanel_OVERVIEW" class="subtab-panel">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">1</span>全球市場環境</div>
+            <div class="etf-section-sub">10 秒看懂台美市場、利率與資金狀況（每項數值標示資料期間與「即時／手寫」來源）</div>
+          </div>
         </div>
+        <div id="etfSec1GlobalEnv" class="etf-grid-4"></div>
+
+        <div class="etf-section-banner">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">2</span>ETF 決策摘要</div>
+            <div class="etf-section-sub">哪些值得研究、哪些風險偏高？模型 A 與模型 B 獨立判斷，標示長短線一致與分歧的標的</div>
+          </div>
+        </div>
+        <div id="etfSec2DecisionSummary" class="etf-grid-4"></div>
+
+        <div class="etf-section-banner">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">3</span>AI 白話市場解讀</div>
+            <div class="etf-section-sub">用最容易理解的白話，回答當前 ETF 投資的四個關鍵問題</div>
+          </div>
+        </div>
+        <div id="etfSec4AiPlainGrid" class="etf-grid-2"></div>
       </div>
-      <div id="etfSec4AiPlainGrid" class="etf-grid-2"></div>
 
-      <!-- ===================================================================
-           第五區：完整研究數據、七大互動視覺化圖表、比較器與投資組合分析入口
-           =================================================================== -->
-      <div class="etf-section-banner" style="border-left-color:#10b981;">
-        <div>
-          <div class="etf-section-title"><span class="sec-no">5</span>完整研究數據與視覺化圖表</div>
-          <div class="etf-section-sub">資金流向、長短期分數、績效曲線、持股分布、重疊比較、風險報酬，以及個人投資組合診斷與回測</div>
+      <!-- ETF 子分頁 3：比較圖表、投組穿透診斷器與回測 -->
+      <div id="etfSubPanel_CHARTS" class="subtab-panel">
+        <div class="etf-section-banner" style="margin-top:0;">
+          <div>
+            <div class="etf-section-title"><span class="sec-no">5</span>完整研究數據與視覺化圖表</div>
+            <div class="etf-section-sub">資金流向、長短期分數、績效曲線、持股分布、重疊比較、風險報酬，以及個人投資組合診斷與回測</div>
+          </div>
+          <div>
+            <button id="etfSec5ToggleBtn" class="btn btn-outline btn-sm" onclick="toggleEtfSec5Panel()">展開 ／ 收合圖表區</button>
+          </div>
         </div>
-        <div>
-          <button id="etfSec5ToggleBtn" class="btn btn-outline btn-sm" onclick="toggleEtfSec5Panel()">展開 ／ 收合圖表區</button>
-        </div>
-      </div>
 
-      <div id="etfSec5DeepContainer" style="display:block;">
+        <div id="etfSec5DeepContainer" style="display:block;">
         <!-- 圖 1 & 圖 7：台美資金流向圖 + 風險與報酬散點比較圖 -->
         <div class="etf-grid-2">
           <div class="etf-clean-card">
@@ -2590,7 +2722,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
         </div>
 
         <!-- 個人 ETF 投資組合穿透診斷器 (未輸入持倉前絕不假設持倉) -->
-        <div class="etf-clean-card" style="margin-bottom:24px; border-left: 5px solid #38bdf8;">
+        <div class="etf-clean-card" style="margin-bottom:24px;">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
             <div>
               <div style="font-size:20px; font-weight:800; color:#f8fafc;">個人 ETF 投資組合穿透診斷器（未輸入前保持零假設持倉）</div>
@@ -2631,53 +2763,43 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
         </div>
         <div id="etfReportsContainer" class="etf-grid-2"></div>
         <div id="etfForwardContainer"></div>
-        <details style="margin-top:20px;">
-          <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">📁 手寫存檔：2026-11-21 前後預先寫好的「模型回測」（非實測，僅供留存）</summary>
+        <details class="terminal-accordion" style="margin-top:20px;">
+          <summary>手寫存檔：2026-11-21 前後預先寫好的「模型回測」（非實測，僅供留存）</summary>
           <div id="etfDualBacktestContainer" class="etf-grid-2" style="margin-top:12px;"></div>
         </details>
+      </div><!-- /etfSec5DeepContainer -->
+    </div><!-- /etfSubPanel_CHARTS -->
 
-        <!-- ===================================================================
-             第六區（第九節規範）：🤖 Argon ETF Multi-Agent Research Team 管理中心
-             包含五大頁面：1.團隊總覽 2.研究討論室 3.改善提案中心 4.歷史紀錄 5.團隊設定
-             =================================================================== -->
-        <div id="argonMultiAgentCenterSection" class="etf-section-banner" style="margin-top:56px; border-left-color:#a855f7;">
-          <div>
-            <div class="etf-section-title"><span class="badge badge-lvl2">🤖 Argon AI 研究團隊</span>多代理研究、交叉辯論與提案管理</div>
-            <div class="etf-section-sub">Argon 擔任總指揮，率領 6 位專業 Agent（長期配置、短中期時機、數據品質、風險管理、反方審查、系統工程）獨立研究並進行兩輪交叉辯論。<strong style="color:var(--text-primary);">未獲明確批准前，嚴禁自動修改正式系統。</strong></div>
-            <div class="callout" style="margin-top:10px; --callout-col:#f59e0b; color:#fcd34d; max-width:90ch;">
-              ⚠️ 本區是<strong>規則式稽核</strong>：各 Agent 以固定規則檢查目前真實的系統狀態並附數字證據，<strong>並非由大型語言模型即時生成</strong>，請勿視為獨立的 AI 判斷；若顯示的是 2026-11-22 的舊記錄，內容為手寫且已過時。
-            </div>
-          </div>
-          <div>
-            <button class="btn btn-sm" style="background:#7e22ce;" onclick="triggerNewMultiAgentSession()">🔄 啟動新一輪多代理研究</button>
+    <!-- ETF 子分頁 4（獨立隔離）：Argon ETF Multi-Agent Research Team -->
+    <div id="etfSubPanel_AI" class="subtab-panel">
+      <div id="argonMultiAgentCenterSection" class="etf-section-banner" style="margin-top:0;">
+        <div>
+          <div class="etf-section-title"><span class="badge badge-lvl2">Argon AI 研究團隊</span>多代理研究、交叉辯論與提案管理</div>
+          <div class="etf-section-sub">Argon 擔任總指揮，率領 6 位專業 Agent 獨立研究並進行兩輪交叉辯論。<strong style="color:var(--text-primary);">未獲明確批准前，嚴禁自動修改正式系統。</strong></div>
+          <div class="callout" style="margin-top:10px; --callout-col:#f59e0b; color:#fcd34d; max-width:90ch;">
+            本區是<strong>規則式稽核</strong>：各 Agent 以固定規則檢查目前真實的系統狀態並附數字證據，<strong>並非由大型語言模型即時生成</strong>；若顯示 2026-11-22 舊記錄則已過時。
           </div>
         </div>
-
-        <!-- AI 研究團隊五大分頁切換器 -->
-        <div class="etf-cat-tabs" style="margin-bottom:20px; display:inline-flex;">
-          <button id="maTab_OVERVIEW" class="etf-cat-tab active" onclick="switchMultiAgentTab('OVERVIEW')">① 團隊總覽</button>
-          <button id="maTab_DEBATE" class="etf-cat-tab" onclick="switchMultiAgentTab('DEBATE')">② 研究討論室</button>
-          <button id="maTab_PROPOSALS" class="etf-cat-tab" onclick="switchMultiAgentTab('PROPOSALS')">③ 改善提案</button>
-          <button id="maTab_HISTORY" class="etf-cat-tab" onclick="switchMultiAgentTab('HISTORY')">④ 歷史與稽核</button>
-          <button id="maTab_SETTINGS" class="etf-cat-tab" onclick="switchMultiAgentTab('SETTINGS')">⑤ 團隊設定</button>
+        <div>
+          <button class="btn btn-sm" onclick="triggerNewMultiAgentSession()">🔄 啟動新一輪研究</button>
         </div>
-
-        <!-- 子頁面 1：團隊總覽 -->
-        <div id="maPanel_OVERVIEW"></div>
-
-        <!-- 子頁面 2：研究討論室 (清楚區分各 Agent，不混在單一雜亂聊天視窗) -->
-        <div id="maPanel_DEBATE" style="display:none;"></div>
-
-        <!-- 子頁面 3：改善提案中心 (提供人工批准、拒絕、重新研究操作) -->
-        <div id="maPanel_PROPOSALS" style="display:none;"></div>
-
-        <!-- 子頁面 4：歷史紀錄與數據品質 7 大檢查 -->
-        <div id="maPanel_HISTORY" style="display:none;"></div>
-
-        <!-- 子頁面 5：團隊設定 -->
-        <div id="maPanel_SETTINGS" style="display:none;"></div>
       </div>
-    </div>
+
+      <div class="etf-cat-tabs" style="margin-bottom:20px; display:inline-flex;">
+        <button id="maTab_OVERVIEW" class="etf-cat-tab active" onclick="switchMultiAgentTab('OVERVIEW')">① 團隊總覽</button>
+        <button id="maTab_DEBATE" class="etf-cat-tab" onclick="switchMultiAgentTab('DEBATE')">② 研究討論室</button>
+        <button id="maTab_PROPOSALS" class="etf-cat-tab" onclick="switchMultiAgentTab('PROPOSALS')">③ 改善提案</button>
+        <button id="maTab_HISTORY" class="etf-cat-tab" onclick="switchMultiAgentTab('HISTORY')">④ 歷史與稽核</button>
+        <button id="maTab_SETTINGS" class="etf-cat-tab" onclick="switchMultiAgentTab('SETTINGS')">⑤ 團隊設定</button>
+      </div>
+
+      <div id="maPanel_OVERVIEW"></div>
+      <div id="maPanel_DEBATE" style="display:none;"></div>
+      <div id="maPanel_PROPOSALS" style="display:none;"></div>
+      <div id="maPanel_HISTORY" style="display:none;"></div>
+      <div id="maPanel_SETTINGS" style="display:none;"></div>
+    </div><!-- /etfSubPanel_AI -->
+  </div><!-- /etfDecisionCenterSection -->
 
     <!-- =====================================================================
          【第五主分頁：長天期台股模擬投資組合經理 (Paper Portfolio Manager)】
@@ -3022,41 +3144,98 @@ function updateQuickJumpBar(mode) {
     `<button class="quick-jump-pill ${cls}" onclick="scrollToSectionId('${target}')">${label}</button>`;
   const label = (t) => `<span class="quick-jump-label">${t}</span>`;
   if (mode === 'A') {
-    bar.innerHTML = label('本頁導覽') +
+    bar.style.display = 'flex';
+    bar.innerHTML = label('本頁快速導覽') +
       pill('10 秒結論', 'tenSecPulseGrid') +
-      pill('資金流向全景圖', 'sankeyWrapperBox') +
-      pill('19 大產業熱度地圖', 'industryHeatmapGrid') +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('ETF')">ETF 決策中心 ➔</button>` +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
-  } else if (mode === 'B') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('八大資金池', 'eightVitalCardsGrid') +
-      pill('產業趨勢排行榜', 'sixLeaderboardsGrid') +
-      pill('市場趨勢故事', 'trendStoriesGrid') +
-      pill('歷史輪動對照', 'timelineSnapshotPanel');
-  } else if (mode === 'C') {
-    bar.innerHTML = label('專業數據') +
-      '<span style="color:var(--text-secondary);">使用下方 01～10 分頁，切換評分、個股檢索、預警、法人、回測與資料字典</span>';
-  } else if (mode === 'ETF') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('① 全球環境', 'etfSec1GlobalEnv') +
-      pill('② 決策摘要', 'etfSec2DecisionSummary') +
-      pill('③ ETF 清單', 'etfCardsGridContainer') +
-      pill('④ 白話解讀', 'etfSec4AiPlainGrid') +
-      pill('⑤ 圖表', 'etfChart1FlowsBox') +
-      pill('重疊比較', 'etfChart6OverlapMatrixBox') +
-      pill('我的投組', 'userPortfolioAnalysisOutput') +
-      pill('🤖 AI 研究團隊', 'argonMultiAgentCenterSection', 'is-ai') +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
-  } else if (mode === 'PORT') {
-    bar.innerHTML = label('本頁導覽') +
-      pill('大盤買賣點圖', 'ppMarketChartCard') +
-      pill('最新盤後簡報', 'ppBriefingCard') +
-      pill('績效 vs 0050', 'ppCurveCard') +
-      pill('目前持股', 'ppHoldingsCard') +
-      pill('手動記帳', 'ppOrderCard') +
-      pill('操作日誌', 'ppLogCard');
+      pill('資金流向全景', 'sankeyWrapperBox') +
+      pill('19 產業熱度', 'industryHeatmapGrid');
+  } else {
+    // Research, Pro Data, ETF Center, and Paper Portfolio each use their own dedicated Sub-Tab bar
+    bar.style.display = 'none';
+    bar.innerHTML = '';
   }
+}
+
+function switchAnalysisSubTab(tabKey) {
+  ['POOLS', 'RANKINGS', 'HISTORY'].forEach(k => {
+    const b = document.getElementById('anSubTab_' + k);
+    const p = document.getElementById('anSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === tabKey);
+    if (p) p.classList.toggle('active', k === tabKey);
+  });
+}
+
+function switchEtfSubTab(tabKey) {
+  ['LIST', 'OVERVIEW', 'CHARTS', 'AI'].forEach(k => {
+    const b = document.getElementById('etfSubTab_' + k);
+    const p = document.getElementById('etfSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === tabKey);
+    if (p) p.classList.toggle('active', k === tabKey);
+  });
+  if (tabKey === 'CHARTS') {
+    if (typeof renderChart1Flows === 'function') renderChart1Flows();
+    if (typeof renderChart2And3Scores === 'function') renderChart2And3Scores();
+    if (typeof renderChart4PerfCurve === 'function') renderChart4PerfCurve();
+    if (typeof renderChart5HoldingsDist === 'function') renderChart5HoldingsDist();
+    if (typeof renderChart7RiskReturn === 'function') renderChart7RiskReturn();
+  }
+}
+
+function renderMarketTickerStrip() {
+  const el = document.getElementById('marketTickerStrip');
+  if (!el || !STATE) return;
+  const fmtChg = (pct) => {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return '';
+    const n = Number(pct);
+    const cls = n > 0 ? 'pos' : n < 0 ? 'neg' : '';
+    return `<span class="tk-chg ${cls}">${n > 0 ? '+' : ''}${n.toFixed(2)}%</span>`;
+  };
+  const parts = [];
+
+  // 1. 加權指數
+  const idx = ((STATE.live_indices) || []).find(r => r.index_name === '發行量加權股價指數');
+  if (idx && idx.close_index != null) {
+    parts.push(`<div class="ticker-item is-link" onclick="setAppMode('A')" title="查看大盤資金總覽"><span class="tk-label">加權指數</span><span class="tk-val">${Number(idx.close_index).toLocaleString('zh-TW', { maximumFractionDigits: 2 })}</span>${fmtChg(idx.change_pct)}</div>`);
+  }
+
+  // 2. 0050 元大台灣50
+  const e50 = ((STATE.etf_center && STATE.etf_center.etfs) || []).find(e => e.etf_code === '0050');
+  if (e50) {
+    const px = (e50.live && e50.live.last_close != null) ? e50.live.last_close : e50.close_price;
+    const chg = (e50.live && e50.live.change_pct != null) ? e50.live.change_pct : e50.change_pct;
+    if (px != null) {
+      parts.push(`<div class="ticker-item is-link" onclick="setAppMode('ETF')" title="前往 ETF 決策中心"><span class="tk-label">0050</span><span class="tk-val">${Number(px).toFixed(2)}</span>${fmtChg(chg)}</div>`);
+    }
+  }
+
+  // 3. 三大法人日買賣超
+  const dailyFlows = (STATE.institutional_flows || []).filter(r => r.period_type === 'DAILY');
+  if (dailyFlows.length) {
+    const latestFlow = dailyFlows[dailyFlows.length - 1];
+    const net = Number(latestFlow.total_3insti_billion);
+    if (Number.isFinite(net)) {
+      const cls = net > 0 ? 'pos' : net < 0 ? 'neg' : '';
+      parts.push(`<div class="ticker-item is-link" onclick="setAppMode('C')" title="外資與三大法人動向"><span class="tk-label">三大法人</span><span class="tk-val ${cls}">${net > 0 ? '+' : ''}${net.toFixed(1)} 億</span></div>`);
+    }
+  }
+
+  // 4. 美債 10Y 殖利率
+  const us10 = ((STATE.macro_latest) || []).find(m => m.metric_code === 'US_10Y_YIELD');
+  if (us10 && us10.cleaned_value != null) {
+    parts.push(`<div class="ticker-item"><span class="tk-label">美債 10Y</span><span class="tk-val">${Number(us10.cleaned_value).toFixed(2)}%</span></div>`);
+  }
+
+  // 5. 模擬投組淨值
+  const pp = STATE.paper_portfolio && STATE.paper_portfolio.state;
+  if (pp && pp.totals && pp.totals.total_nav_twd != null) {
+    const nav = Math.round(Number(pp.totals.total_nav_twd)).toLocaleString('zh-TW');
+    parts.push(`<div class="ticker-item is-link" onclick="setAppMode('PORT')" title="前往模擬投組"><span class="tk-label">模擬投組</span><span class="tk-val">NT$ ${nav}</span>${fmtChg(pp.totals.cum_return_pct)}</div>`);
+  }
+
+  // 6. 基準日期 (推到最右側)
+  const gen = STATE.generated_at ? String(STATE.generated_at).slice(0, 16) : '';
+  parts.push(`<div class="ticker-item"><span class="tk-label">資料基準</span><span class="tk-val" style="color:var(--text-secondary); font-weight:500;">${esc(gen || '即時快照')}</span></div>`);
+  el.innerHTML = parts.join('');
 }
 
 const APP_MODE_HASH = { A: 'overview', B: 'analysis', C: 'research', ETF: 'etf', PORT: 'portfolio' };
@@ -3437,6 +3616,7 @@ function renderAll() {
   renderStrategySim();
   renderGovernance();
   renderEtfDecisionCenter();
+  renderMarketTickerStrip();
   if (typeof renderPaperPortfolio === 'function') renderPaperPortfolio();
   updateQuickJumpBar(APP_MODE);
 
@@ -3555,8 +3735,11 @@ function renderTenSecPulse() {
     : '⚠️ 此快照沒有即時摘要，以下為 2026-11-21 前後手寫的靜態內容，不會隨資料更新。';
 
   grid.innerHTML = pulses.map((p, idx) => `
-    <div class="pulse-pill" onclick="openPulseDrawer(${idx})" style="border-left: 4px solid ${p.color};">
-      <div class="pulse-q">${p.q}</div>
+    <div class="pulse-pill" onclick="openPulseDrawer(${idx})">
+      <div class="pulse-q-row">
+        <span class="pulse-dot" style="background:${p.color};"></span>
+        <div class="pulse-q">${p.q}</div>
+      </div>
       <div class="pulse-a">${p.a}</div>
       <div class="pulse-sub">${p.sub}</div>
     </div>
@@ -5774,6 +5957,7 @@ function toggleSingleEtfCard(code, evt) {
 }
 
 function jumpToEtfCard(code) {
+  if (typeof switchEtfSubTab === 'function') switchEtfSubTab('LIST');
   ETF_SHOW_ALL = true;
   switchEtfMainTab('ALL');
   ETF_EXPANDED_SET.add(code);
@@ -9054,6 +9238,17 @@ let CLOUD_CAP_PROBED = false;
 let PP_MARKET_CHART_SOURCE = 'TAIEX'; // 'TAIEX' | '0050'
 let PP_MARKET_CHART_RANGE = 'ALL';    // '1M' | '3M' | '1Y' | 'ALL'
 let PP_SELECTED_TRADE_DATE = null;
+let PP_ACTIVE_SUBTAB = 'OVERVIEW';   // 'OVERVIEW' | 'LEDGER' | 'ORDER'
+
+function switchPpSubTab(tabKey) {
+  PP_ACTIVE_SUBTAB = ['OVERVIEW', 'LEDGER', 'ORDER'].includes(tabKey) ? tabKey : 'OVERVIEW';
+  ['OVERVIEW', 'LEDGER', 'ORDER'].forEach(k => {
+    const b = document.getElementById('ppSubTab_' + k);
+    const p = document.getElementById('ppSubPanel_' + k);
+    if (b) b.classList.toggle('active', k === PP_ACTIVE_SUBTAB);
+    if (p) p.classList.toggle('active', k === PP_ACTIVE_SUBTAB);
+  });
+}
 
 function setPpMarketChartSource(src) {
   PP_MARKET_CHART_SOURCE = src === '0050' ? '0050' : 'TAIEX';
@@ -9405,6 +9600,7 @@ function loadPaperPortfolioIntoAnalyzer() {
   }
   USER_PORTFOLIO = next;
   if (typeof setAppMode === 'function') setAppMode('ETF');
+  if (typeof switchEtfSubTab === 'function') switchEtfSubTab('CHARTS');
   if (typeof renderUserPortfolioAnalysis === 'function') renderUserPortfolioAnalysis();
   if (typeof scrollToSectionId === 'function') scrollToSectionId('userPortfolioAnalysisOutput');
 }
@@ -9523,6 +9719,7 @@ async function submitPaperPortfolioOrder() {
       setMsg(false, '❌ 寫入失敗：' + (data.message || ('HTTP ' + res.status)));
       return;
     }
+    PP_ACTIVE_SUBTAB = 'ORDER';
     STATE = data.dashboard;
     renderAll();
     if (typeof setAppMode === 'function') setAppMode('PORT');
@@ -9627,7 +9824,7 @@ function renderPaperPortfolio() {
     <div class="pp-banner">
       <div>
         <div class="pp-banner-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <span>💼 長天期台股模擬投資組合經理</span>
+          <span>長天期台股模擬投資組合經理</span>
           ${ppActionBadge(st.last_action || 'HOLD')}
         </div>
         <div class="pp-banner-sub">
@@ -9635,7 +9832,7 @@ function renderPaperPortfolio() {
         </div>
       </div>
       <div class="pp-chart-controls">
-        <button class="btn btn-outline" onclick="loadPaperPortfolioIntoAnalyzer()">🔍 帶入 ETF 穿透診斷器</button>
+        <button class="btn btn-outline btn-sm" onclick="loadPaperPortfolioIntoAnalyzer()">帶入 ETF 穿透診斷器</button>
       </div>
     </div>
 
@@ -9662,125 +9859,137 @@ function renderPaperPortfolio() {
       </div>
     </div>
 
-    <div id="ppMarketChartCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
-      <div class="pp-panel-head">
-        <div>
-          <div class="pp-panel-title">🗺️ 大盤走勢與模擬買賣點標記圖</div>
-          <div class="pp-panel-desc">
-            ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
+    <nav class="subtab-bar" role="tablist" aria-label="模擬投組子分頁">
+      <button id="ppSubTab_OVERVIEW" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'OVERVIEW' ? 'active' : ''}" onclick="switchPpSubTab('OVERVIEW')">戰情與走勢圖</button>
+      <button id="ppSubTab_LEDGER" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'LEDGER' ? 'active' : ''}" onclick="switchPpSubTab('LEDGER')">持股與操作日誌<span class="st-badge">${logs.length}</span></button>
+      <button id="ppSubTab_ORDER" class="subtab-btn ${PP_ACTIVE_SUBTAB === 'ORDER' ? 'active' : ''}" onclick="switchPpSubTab('ORDER')">手動記帳下單</button>
+    </nav>
+
+    <div id="ppSubPanel_OVERVIEW" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'OVERVIEW' ? 'active' : ''}">
+      <div id="ppMarketChartCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div>
+            <div class="pp-panel-title">大盤走勢與模擬買賣點標記圖</div>
+            <div class="pp-panel-desc">
+              ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
+            </div>
+          </div>
+          <div class="pp-chart-controls">
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
+            <span style="width:1px; height:18px; background:var(--border); margin:0 4px;"></span>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
+            <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
           </div>
         </div>
-        <div class="pp-chart-controls">
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
-          <span style="width:1px; height:18px; background:#334155; margin:0 4px;"></span>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
-          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
+        ${paperPortfolioMarketChart(pp)}
+      </div>
+
+      <div id="ppCurveCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:8px;">
+          累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
         </div>
+        <div class="pp-panel-desc" style="margin-bottom:10px;">
+          <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
+          <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
+        </div>
+        ${paperPortfolioLineChart(pp.curve)}
       </div>
-      ${paperPortfolioMarketChart(pp)}
-    </div>
 
-    <div id="ppBriefingCard" class="pp-panel" style="border-left:5px solid var(--accent-emerald);">
-      <div class="pp-panel-head">
-        <div class="pp-panel-title">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
-        <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
-      </div>
-      <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
-        <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
-        <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
-      </div>
-      ${briefingContent}
-    </div>
-
-    <div id="ppCurveCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:8px;">
-        📈 累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
-      </div>
-      <div class="pp-panel-desc" style="margin-bottom:10px;">
-        <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
-        <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
-      </div>
-      ${paperPortfolioLineChart(pp.curve)}
-    </div>
-
-    <div id="ppHoldingsCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:10px;">💼 目前持股明細</div>
-      <div class="pp-table-wrap">
-        <table>
-          <thead>
-            <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
-          </thead>
-          <tbody>${holdingsRows}</tbody>
-        </table>
+      <div id="ppBriefingCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div class="pp-panel-title">最新盤後模擬簡報與紀律護欄</div>
+          <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
+        </div>
+        <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
+          <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
+          <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
+        </div>
+        ${briefingContent}
       </div>
     </div>
 
-    <div id="ppOrderCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
-      <div class="pp-panel-head">
-        <div>
-          <div class="pp-panel-title">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
-          <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
-        </div>
-        ${modeBadgeHtml}
-      </div>
-      ${modeCalloutHtml}
-      <div class="pp-form-grid">
-        <div class="pp-field"><label for="ppFormDate">交易日期</label>
-          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
-        </div>
-        <div class="pp-field"><label for="ppFormAction">操作動作</label>
-          <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
-            <option value="HOLD">HOLD（續抱觀望）</option>
-            <option value="BUY">BUY（買進）</option>
-            <option value="SELL">SELL（賣出）</option>
-          </select>
+    <div id="ppSubPanel_LEDGER" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'LEDGER' ? 'active' : ''}">
+      <div id="ppHoldingsCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:10px;">目前持股明細</div>
+        <div class="pp-table-wrap">
+          <table>
+            <thead>
+              <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
+            </thead>
+            <tbody>${holdingsRows}</tbody>
+          </table>
         </div>
       </div>
-      <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
-        <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
-          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
-            ${tickerOptions}
-          </select>
-        </div>
-        <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
-          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
-        </div>
-        <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
-          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
-        </div>
-        <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
-          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+
+      <div id="ppLogCard" class="pp-panel">
+        <div class="pp-panel-title" style="margin-bottom:10px;">每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+        <div class="pp-table-wrap">
+          <table>
+            <thead>
+              <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
+            </thead>
+            <tbody>${logRows}</tbody>
+          </table>
         </div>
       </div>
-      <div class="pp-field" style="margin-bottom:10px;">
-        <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
-        <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
-      </div>
-      <div id="ppOrderPreviewBox" class="pp-preview-box">
-        預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
-      </div>
-      <div class="pp-panel-head" style="margin-bottom:0;">
-        <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-          <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
-          允許同日追加／覆寫決策紀錄（force）
-        </label>
-        <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${canWrite ? '' : 'disabled'}>✍️ 寫入模擬帳本</button>
-      </div>
-      <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
     </div>
 
-    <div id="ppLogCard" class="pp-panel">
-      <div class="pp-panel-title" style="margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
-      <div class="pp-table-wrap">
-        <table>
-          <thead>
-            <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
-          </thead>
-          <tbody>${logRows}</tbody>
-        </table>
+    <div id="ppSubPanel_ORDER" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'ORDER' ? 'active' : ''}">
+      <div id="ppOrderCard" class="pp-panel">
+        <div class="pp-panel-head">
+          <div>
+            <div class="pp-panel-title">網頁手動記帳（BUY / SELL / HOLD）</div>
+            <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
+          </div>
+          ${modeBadgeHtml}
+        </div>
+        ${modeCalloutHtml}
+        <div class="pp-form-grid">
+          <div class="pp-field"><label for="ppFormDate">交易日期</label>
+            <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
+          </div>
+          <div class="pp-field"><label for="ppFormAction">操作動作</label>
+            <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
+              <option value="HOLD">HOLD（續抱觀望）</option>
+              <option value="BUY">BUY（買進）</option>
+              <option value="SELL">SELL（賣出）</option>
+            </select>
+          </div>
+        </div>
+        <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
+          <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
+            <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
+              ${tickerOptions}
+            </select>
+          </div>
+          <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
+            <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
+          </div>
+          <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
+            <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
+          </div>
+          <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
+            <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+          </div>
+        </div>
+        <div class="pp-field" style="margin-bottom:10px;">
+          <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
+          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
+        </div>
+        <div id="ppOrderPreviewBox" class="pp-preview-box">
+          預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
+        </div>
+        <div class="pp-panel-head" style="margin-bottom:0;">
+          <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+            <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
+            允許同日追加／覆寫決策紀錄（force）
+          </label>
+          <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${canWrite ? '' : 'disabled'}>寫入模擬帳本</button>
+        </div>
+        <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
       </div>
     </div>`;
 }
