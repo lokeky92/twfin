@@ -21,6 +21,7 @@ import json
 import math
 import statistics
 
+from common import fmt_signed as _sg
 from live_pulse import to_iso_date
 
 TRADING_DAYS = 252
@@ -54,10 +55,6 @@ def lin(x, x0, y0, x1, y1):
 def _avg(*xs):
     xs = [x for x in xs if x is not None]
     return round(sum(xs) / len(xs), 1) if xs else None
-
-
-def _sg(x, nd=1, unit=""):
-    return "N/A" if x is None else f"{x:+,.{nd}f}{unit}"
 
 
 # ---------------------------------------------------------------------------

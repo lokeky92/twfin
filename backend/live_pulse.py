@@ -14,6 +14,8 @@
 """
 from html import escape
 
+from common import safe_float as _num
+
 # 各區塊顏色 (沿用原本首頁卡片配色)
 COLORS = ["#10b981", "#38bdf8", "#34d399", "#fb7185", "#a855f7", "#f59e0b"]
 NEUTRAL = "#94a3b8"
@@ -58,18 +60,6 @@ STYLE_INDEXES = ["臺灣50報酬指數", "臺灣高股息報酬指數", "臺灣�
 def _e(text):
     """所有進入 innerHTML 的動態文字 (公司名稱等來自官方 API) 一律跳脫。"""
     return escape(str(text), quote=False)
-
-
-def _num(x, default=None):
-    try:
-        if x is None:
-            return default
-        v = float(x)
-        if v != v:   # NaN
-            return default
-        return v
-    except (TypeError, ValueError):
-        return default
 
 
 def _fmt(x):

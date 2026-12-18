@@ -2,16 +2,43 @@
    第五區視覺化圖表 1～7 渲染引擎（清楚標示時間範圍、單位與資料日期）
    ========================================================================= */
 // 圖 1：台灣與美國 ETF 初級市場資金淨流向圖
+function getLatestEtfLiveDate() {
+  const etfs = (STATE && STATE.etf_center && STATE.etf_center.etfs) || [];
+  const dates = etfs
+    .map(e => (e.live && e.live.last_date) || e.trade_date || '')
+    .map(d => String(d).slice(0, 10))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (dates.length) return dates[dates.length - 1];
+  return STATE && STATE.generated_at ? String(STATE.generated_at).slice(0, 10) : '最新';
+}
+
+function updateEtfChartDateSubtitles() {
+  if (typeof document === 'undefined') return;
+  const d = getLatestEtfLiveDate();
+  const s1 = document.getElementById('etfChart1Sub');
+  if (s1) s1.textContent = `資料基準日：${d}（台股即時 / 美股種子）｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量`;
+  const s2 = document.getElementById('etfChart2Sub');
+  if (s2) s2.textContent = `滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通（台股即時基準：${d}）`;
+  const s3 = document.getElementById('etfChart3Sub');
+  if (s3) s3.textContent = `滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高（台股即時基準：${d}）`;
+  const s5 = document.getElementById('etfChart5Sub');
+  if (s5) s5.textContent = `選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構（持股基本面資料基準：${d}）`;
+  const s7 = document.getElementById('etfChart7Sub');
+  if (s7) s7.textContent = `X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模 ｜ 資料基準：${d}`;
+}
+
 function renderChart1Flows() {
   const box = document.getElementById('etfChart1FlowsBox');
   if (!box || !STATE || !STATE.etf_center) return;
+  updateEtfChartDateSubtitles();
   const mkt = (document.getElementById('chart1MarketSwitch') || {}).value || 'ALL';
   let list = [...(STATE.etf_center.etfs || [])].filter(e => e.listing_market === 'TW' || e.listing_market === 'US');
   if (mkt !== 'ALL') list = list.filter(e => e.listing_market === mkt);
   // 沒有數字的 (台股 ETF 沒有官方初級市場申贖資料) 不畫成 0
   const noFlow = list.filter(e => e.primary_net_flow_value === null || e.primary_net_flow_value === undefined).length;
   list = list.filter(e => e.primary_net_flow_value !== null && e.primary_net_flow_value !== undefined);
-  setSourceNote('etfChart1FlowsBox', 'etfChart1Note', noFlow ? `ℹ️ 有 ${noFlow} 檔 ETF 沒有初級市場申贖數字，未畫入（上市 ETF 的近 1 月淨申購由官方發行單位數的變化估算，要累積滿約一個月才有；上櫃 ETF 沒有官方來源）；圖上美股數字為手寫種子值（2026-11 前後），不會更新。` : '');
+  setSourceNote('etfChart1FlowsBox', 'etfChart1Note', noFlow ? `ℹ️ 有 ${noFlow} 檔 ETF 沒有初級市場申贖數字，未畫入（上市 ETF 的近 1 月淨申購由官方發行單位數的變化估算，要累積滿約一個月才有；上櫃 ETF 沒有官方來源）；圖上美股數字為手寫種子值，不會隨日排程變動。` : '');
 
   // 依絕對流量排序取前 12 檔代表
   list.sort((a, b) => Math.abs(b.primary_net_flow_value || 0) - Math.abs(a.primary_net_flow_value || 0));
@@ -67,10 +94,10 @@ function renderChart2And3Scores() {
   const note = '台股為官方行情即時公式評分、美股為手寫評分，尺度不同，因此分開排名、不互相比較。';
   boxA.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
     + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA)
-    + heading('🇺🇸 美股（手寫評分，2026-11-21 前後）') + rowsHtml(top(seedOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
+    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
   boxB.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
     + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB)
-    + heading('🇺🇸 美股（手寫評分，2026-11-21 前後）') + rowsHtml(top(seedOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
+    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
 }
 
 // 圖 4：台股 ETF 近一年實際價格走勢 (可切換 1Y / 3Y / 5Y；3Y、5Y 沒有官方實際走勢，會顯示說明而不畫曲線)

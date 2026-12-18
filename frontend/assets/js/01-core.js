@@ -189,4 +189,51 @@ function renderFreshnessPanel() {
     </div>`;
 }
 
+// ---- 非阻塞式 Toast 通知系統 ----
+function dismissToast(id) {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById(id);
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
+function showToast(message, kind = 'info', durationMs = 4600) {
+  if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return false;
+  let stack = document.getElementById('toastStackContainer');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'toastStackContainer';
+    stack.className = 'toast-stack';
+    stack.setAttribute('aria-live', 'polite');
+    document.body.appendChild(stack);
+  }
+  const id = 'toast_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+  const item = document.createElement('div');
+  item.id = id;
+  const safeKind = ['success', 'warn', 'error', 'info'].includes(kind) ? kind : 'info';
+  item.className = 'toast-item toast-' + safeKind;
+  item.setAttribute('role', 'status');
+  const text = document.createElement('div');
+  text.textContent = String(message || '');
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', '關閉通知');
+  close.textContent = '✕';
+  close.onclick = () => dismissToast(id);
+  item.appendChild(text);
+  item.appendChild(close);
+  stack.appendChild(item);
+  while (stack.children.length > 5) stack.removeChild(stack.firstChild);
+  if (durationMs > 0 && typeof setTimeout === 'function') {
+    setTimeout(() => dismissToast(id), durationMs);
+  }
+  return true;
+}
+
+function notifyUser(message, kind = 'info') {
+  if (!showToast(message, kind)) {
+    if (typeof alert === 'function') alert(message);
+  }
+}
+
 // 時間軸 6 大歷史節點真實數據快照 (用於時間軸播放器與熱度圖動態連動)

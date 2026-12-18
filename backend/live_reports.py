@@ -15,6 +15,7 @@
 import json
 from datetime import date
 
+from common import fmt_signed as _sg
 from live_pulse import MARKET_INDEX, SHORT_NAMES, FOREIGN_SELL_ALERT_BILLION, index_series, live_daily_flows, to_iso_date, window_return
 
 PRICE_INDEX = "發行量加權股價指數"
@@ -22,10 +23,6 @@ KEEP = {"每日": 7, "每週": 4, "每月": 3, "每季": 2}      # 各頻率保�
 SOURCES = "證交所 BFI82U／T86／個股行情、櫃買三大法人與行情、MOPS 月營收（官方 OpenAPI）"
 LIMITS = ("本報告由機械式規則依即時資料自動產生，不是分析師撰寫；5 項評分子分數皆為代理指標 (沒有財報獲利、毛利率、資本支出或分析師預估)，"
           "且是相對其他產業的百分位；法人金額 = 淨買賣股數 × 當日收盤價 (近似)。")
-
-
-def _sg(x, nd=1, unit=""):
-    return "N/A" if x is None else f"{x:+,.{nd}f}{unit}"
 
 
 def _name(i):

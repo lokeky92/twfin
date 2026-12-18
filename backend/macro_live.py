@@ -26,7 +26,7 @@ import re
 import zipfile
 from datetime import date, datetime, timedelta
 
-from common import describe_error, fetch_json, logger, now_iso
+from common import describe_error, fetch_json, logger, now_iso, safe_float as _num
 
 URL_CBC = "https://cpx.cbc.gov.tw/API/DataAPI/Get?FileName={f}"
 URL_NDC = "https://ws.ndc.gov.tw/Download.ashx?u=LzAwMS9hZG1pbmlzdHJhdG9yLzEwL3JlbGZpbGUvNTc4MS82MzkyL2VhMjM1YmQ5LWQwNTItNGE2OS1hYmZjLWQ1Yzc4NWQzZDBlMi56aXA%3d&n=5pmv5rCj5oyH5qiZ5Y%2bK54eI6JmfLnppcA%3d%3d&icon=.zip"
@@ -49,13 +49,6 @@ NEW_DICTIONARY = {
 # ---------------------------------------------------------------------------
 # 解析 (純函式)
 # ---------------------------------------------------------------------------
-def _num(x):
-    try:
-        return float(str(x).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
-
-
 def cbc_period(p):
     """'2026M09' → '2026-09'；'20261030' → '2026-10-30'；其他回傳 None。"""
     p = str(p).strip()

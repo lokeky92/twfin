@@ -46,7 +46,8 @@ function downloadBlob(filename, blob) {
 }
 
 function downloadCsv(prefix, columns, rows) {
-  if (!rows.length) { alert('目前沒有可匯出的資料（請檢查篩選條件）。'); return; }
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+  if (!rows.length) { _notify('目前沒有可匯出的資料（請檢查篩選條件）。', 'warn'); return; }
   downloadBlob(exportFilename(prefix, 'csv'), new Blob([buildCsv(columns, rows)], { type: 'text/csv;charset=utf-8' }));
 }
 
@@ -227,10 +228,11 @@ function truncateToWidth(ctx, text, maxWidth) {
 const EXPORT_STABILITY_COLORS = { '穩定': '#34d399', '中等': '#fbbf24', '不穩定': '#fb7185' };
 
 function exportIndustriesPng() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   const list = getVisibleIndustries();
   const rated = list.filter(i => !(i.total_weighted_score === null || i.rotation_state === 'INSUFFICIENT_DATA'));
   const unrated = list.filter(i => !rated.includes(i));
-  if (!list.length) { alert('目前沒有可匯出的資料（請檢查篩選條件）。'); return; }
+  if (!list.length) { _notify('目前沒有可匯出的資料（請檢查篩選條件）。', 'warn'); return; }
   const sens = joinSensitivity(STATE);
   const hasSens = rated.some(i => sens[i.industry_id] && (sens[i.industry_id].w || sens[i.industry_id].t));
 
@@ -364,7 +366,8 @@ function exportIndustriesPng() {
   ctx.fillText('部分子分數（成長性、基本面等）含內建種子參考資料，並非全部即時更新。本圖僅供研究參考，不構成投資建議。', PAD, fy + 24);
 
   canvas.toBlob(blob => {
-    if (!blob) { alert('圖片產生失敗，請改用 CSV 匯出。'); return; }
+    const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+    if (!blob) { _notify('圖片產生失敗，請改用 CSV 匯出。', 'error'); return; }
     downloadBlob(exportFilename('industry_ranking', 'png'), blob);
   }, 'image/png');
 }

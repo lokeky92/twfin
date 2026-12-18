@@ -12,7 +12,7 @@ www.twse.com.tw 官方建議每 3 秒最多 1 次 (common.py 已強制)，所以
 """
 from datetime import date
 
-from common import fetch_json, logger, now_iso
+from common import fetch_json, logger, now_iso, safe_float as _num
 from data_health import parse_date
 
 URL_TWSE_STOCK_DAY = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date={ymd}&stockNo={code}&response=json"
@@ -22,16 +22,6 @@ MONTHS_BACK = 13
 MAX_REQUESTS = 80                 # 每次排程最多的回補請求數 (約 4 分鐘)
 TAIEX_KEY = "_TAIEX"
 TAIEX_NAME = "發行量加權股價指數"
-
-
-def _num(x):
-    s = str(x).replace(",", "").strip()
-    if s in ("", "--", "-", "X0.00"):
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
 
 
 def month_list(today, n=MONTHS_BACK):

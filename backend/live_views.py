@@ -10,6 +10,7 @@
 """
 from datetime import date
 
+from common import fmt_signed as _sg
 from live_pulse import SHORT_NAMES, index_series, live_daily_flows, to_iso_date
 
 HAND_WRITTEN_STATUS = "手寫・不會自動更新（撰於 2026-11-22）"
@@ -18,10 +19,6 @@ HAND_WRITTEN_STATUS = "手寫・不會自動更新（撰於 2026-11-22）"
 def _week_key(iso):
     y, w, _ = date.fromisoformat(iso).isocalendar()
     return y, w
-
-
-def _sg(x, nd=1):
-    return f"{x:+,.{nd}f}"
 
 
 def _industry_phrase(items, n=3):

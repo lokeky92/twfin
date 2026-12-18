@@ -1404,5 +1404,60 @@ class TestInlineHandlersDefined(unittest.TestCase):
         self.assertEqual(missing, {}, "index.html 的 inline 事件處理器呼叫了未定義的函式")
 
 
+class TestToastAndHashNavigation(unittest.TestCase):
+    def test_hash_resolution_and_toast_fallback(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const els = {};
+const mk = (id) => ({ id, className: '', style: {}, textContent: '', innerHTML: '', value: '', children: [], attributes: {}, parentNode: null,
+  get firstChild() { return this.children[0] || null; },
+  setAttribute(k, v) { this.attributes[k] = v; },
+  appendChild(c) { c.parentNode = this; this.children.push(c); if (c.id) els[c.id] = c; },
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; } } });
+['btnModeA','btnModeB','btnModeC','btnModeETF','btnModePORT','layer1MapSection','layer2AnalysisSection',
+ 'proResearchSection','etfDecisionCenterSection','paperPortfolioPageSection'].forEach(id => { els[id] = mk(id); });
+let alerted = [];
+let replaced = null;
+const body = mk('body');
+const doc = { getElementById: (id) => els[id] || null, body: null, createElement: (t) => mk(t) };
+const ctx = {
+  console,
+  document: doc,
+  location: { hash: '#portfolio', protocol: 'https:' },
+  history: { replaceState: (_s, _t, u) => { replaced = u; } },
+  alert: (m) => alerted.push(m),
+  setTimeout: () => 0, clearTimeout,
+};
+ctx.window = { scrollTo() {} };
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '03-navigation.js'), 'utf8'), ctx);
+const resolved = ctx.resolveInitialModeFromHash();
+ctx.setAppMode('ETF', { skipScroll: true });
+ctx.notifyUser('測試通知', 'info');
+doc.body = body;
+ctx.notifyUser('DOM Toast', 'success');
+const stack = els['toastStackContainer'];
+const toastCountAfterAdd = stack ? stack.children.length : 0;
+const toastId = stack && stack.children[0] ? stack.children[0].id : '';
+if (toastId) ctx.dismissToast(toastId);
+const toastCountAfterDismiss = stack ? stack.children.length : -1;
+const appMode = vm.runInContext('APP_MODE', ctx);
+console.log(JSON.stringify({ resolved, appMode, replaced, alerted, toastCountAfterAdd, toastCountAfterDismiss }));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["resolved"], "PORT")
+        self.assertEqual(out["appMode"], "ETF")
+        self.assertEqual(out["replaced"], "#etf")
+        self.assertEqual(out["alerted"], ["測試通知"])
+        self.assertEqual(out["toastCountAfterAdd"], 1)
+        self.assertEqual(out["toastCountAfterDismiss"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

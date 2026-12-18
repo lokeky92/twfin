@@ -22,19 +22,12 @@ import re
 import urllib.request
 from datetime import date
 
-from common import _SSL_CTX, _USER_AGENT, describe_error, fetch_json, logger, now_iso
+from common import _SSL_CTX, _USER_AGENT, describe_error, fetch_json, logger, now_iso, safe_float as _num
 
 URL_MARGIN = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={d}&selectType=MS&response=json"
 URL_TAIFEX = "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
 MAX_BACKFILL = 10               # 每次最多回補幾個缺融資餘額的交易日 (逐日查詢，限量避免對證交所造成負擔)
 OFFICIAL_LABEL = "官方API"
-
-
-def _num(x):
-    try:
-        return float(str(x).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
 
 
 def _iso(yyyymmdd):

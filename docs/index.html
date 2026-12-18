@@ -12,17 +12,22 @@
    - 字階：12.5 標籤 / 14 小內文 / 15 內文 / 17 卡片標題 / 20 區塊標題 / 28 大數字
    ===================================================================== */
 :root {
-  --bg-primary: #080d18;
-  --bg-secondary: #0e1526;
-  --bg-card: #121a2e;
-  --bg-card-hover: #17223b;
-  --bg-inset: #0b1222;
-  --border: #223050;
-  --border-soft: #1a2640;
-  --text-primary: #eef2f9;
-  --text-body: #cdd7e8;
-  --text-secondary: #9aabc6;
-  --text-muted: #8a9bb9;
+  --bg-primary: #060a14;
+  --bg-secondary: #0c1322;
+  --bg-card: #10182b;
+  --bg-card-hover: #15213a;
+  --bg-elevated: rgba(16, 25, 44, 0.86);
+  --bg-inset: #080e1c;
+  --border: #1e2d4d;
+  --border-soft: #16223b;
+  --glass-border: rgba(148, 163, 184, 0.14);
+  --shadow-card: 0 10px 28px rgba(2, 6, 23, 0.45);
+  --glow-blue: rgba(56, 189, 248, 0.18);
+  --glow-emerald: rgba(16, 185, 129, 0.18);
+  --text-primary: #f1f5f9;
+  --text-body: #cbd5e1;
+  --text-secondary: #94a3b8;
+  --text-muted: #7e90ad;
   --accent-blue: #38bdf8;
   --accent-emerald: #10b981;
   --accent-deep-green: #059669;
@@ -39,11 +44,13 @@ html { scroll-behavior: smooth; scroll-padding-top: 76px; }
 body {
   font-family: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", -apple-system, sans-serif;
   background-color: var(--bg-primary);
-  background-image: radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.05) 0%, transparent 40%),
-                    radial-gradient(circle at 90% 5%, rgba(16, 185, 129, 0.04) 0%, transparent 40%);
+  background-image:
+    radial-gradient(ellipse 60% 35% at 12% 0%, rgba(56, 189, 248, 0.075) 0%, transparent 65%),
+    radial-gradient(ellipse 55% 30% at 88% 4%, rgba(16, 185, 129, 0.055) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(12, 19, 34, 0.4) 0%, rgba(6, 10, 20, 0) 320px);
   color: var(--text-primary);
-  line-height: 1.65;
-  font-size: 15px;
+  line-height: 1.62;
+  font-size: 14.5px;
   font-variant-numeric: tabular-nums;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
@@ -107,28 +114,28 @@ body.reduced-motion .live-dot::before { animation: none; }
   gap: 2px;
 }
 .mode-btn {
-  padding: 7px 16px;
+  padding: 6px 14px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   color: var(--text-secondary);
   border: 1px solid transparent;
   background: transparent;
-  transition: color .15s, background .15s;
+  transition: color .15s, background .15s, box-shadow .15s, border-color .15s;
   white-space: nowrap;
-  display: inline-flex; align-items: center; gap: 7px;
+  display: inline-flex; align-items: center; gap: 6px;
 }
 .mode-btn .mode-no {
   font-size: 11px; font-weight: 700; opacity: .7;
   border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; line-height: 1.5;
 }
 .mode-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.05); }
-.mode-btn.active-A { background: rgba(16,185,129,.16); color: #5eead4; border-color: rgba(16,185,129,.5); }
-.mode-btn.active-B { background: rgba(56,189,248,.16); color: #7dd3fc; border-color: rgba(56,189,248,.5); }
-.mode-btn.active-C { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.5); }
-.mode-btn.active-ETF { background: rgba(245,158,11,.16); color: #fcd34d; border-color: rgba(245,158,11,.55); }
-.mode-btn.active-PORT { background: rgba(16,185,129,.20); color: #34d399; border-color: rgba(16,185,129,.6); }
+.mode-btn.active-A { background: rgba(16,185,129,.16); color: #5eead4; border-color: rgba(16,185,129,.5); box-shadow: 0 0 14px rgba(16,185,129,.14); }
+.mode-btn.active-B { background: rgba(56,189,248,.16); color: #7dd3fc; border-color: rgba(56,189,248,.5); box-shadow: 0 0 14px rgba(56,189,248,.14); }
+.mode-btn.active-C { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.5); box-shadow: 0 0 14px rgba(168,85,247,.14); }
+.mode-btn.active-ETF { background: rgba(245,158,11,.16); color: #fcd34d; border-color: rgba(245,158,11,.55); box-shadow: 0 0 14px rgba(245,158,11,.14); }
+.mode-btn.active-PORT { background: rgba(16,185,129,.20); color: #34d399; border-color: rgba(16,185,129,.6); box-shadow: 0 0 14px rgba(16,185,129,.18); }
 .mode-btn[class*="active-"] .mode-no { opacity: 1; }
 
 .header-controls { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; margin-left: auto; }
@@ -796,9 +803,17 @@ body.reduced-motion .flow-particle-reverse {
 .q6-title { font-size: 15px; font-weight: 700; color: var(--accent-blue); margin-bottom: 6px; }
 
 /* 通用元件 (相容模式 B / C - 升級至 15px 大字體) */
-.card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
+.card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  transition: border-color .18s, box-shadow .18s;
+}
+.card:hover { border-color: rgba(56, 189, 248, 0.28); }
 .card-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
-.card-title { font-size: 17px; font-weight: 700; color: var(--text-primary); }
+.card-title { font-size: 16.5px; font-weight: 700; color: var(--text-primary); letter-spacing: .1px; }
 .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 22px; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 20px; margin-bottom: 22px; }
 .pos { color: #34d399; }
@@ -806,36 +821,37 @@ body.reduced-motion .flow-particle-reverse {
 .neu { color: #fbbf24; }
 .warn { color: #fbbf24; }
 .btn {
-  background: #0369a1;
+  background: linear-gradient(135deg, #0369a1, #0284c7);
   color: #fff;
-  border: 1px solid transparent;
-  padding: 7px 15px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  padding: 7px 14px;
   border-radius: 8px;
   font-weight: 600;
   cursor: pointer;
-  font-size: 14px;
-  transition: background 0.15s, border-color 0.15s;
+  font-size: 13.5px;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
-.btn:hover { background: #0284c7; }
-.btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text-body); }
-.btn-outline:hover { background: rgba(56,189,248,.08); border-color: var(--accent-blue); color: #fff; }
+.btn:hover { background: linear-gradient(135deg, #0284c7, #0ea5e9); box-shadow: 0 0 14px var(--glow-blue); }
+.btn-outline { background: rgba(11, 18, 34, 0.6); border: 1px solid var(--border); color: var(--text-body); }
+.btn-outline:hover { background: rgba(56,189,248,.10); border-color: var(--accent-blue); color: #fff; }
 .btn-sm { padding: 5px 11px; font-size: 13px; }
 .btn-play { background: rgba(16,185,129,.16); border-color: rgba(16,185,129,.5); color: #6ee7b7; }
-.btn-play:hover { background: rgba(16,185,129,.26); }
-input, select {
+.btn-play:hover { background: rgba(16,185,129,.26); box-shadow: 0 0 14px var(--glow-emerald); }
+input, select, textarea {
   background: var(--bg-inset);
   color: var(--text-primary);
   border: 1px solid var(--border);
   padding: 7px 11px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-family: inherit;
+  transition: border-color .15s, box-shadow .15s;
 }
-input:focus, select:focus { outline: none; border-color: var(--accent-blue); box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.6; }
-th { background: var(--bg-inset); color: var(--text-secondary); font-weight: 600; white-space: nowrap; font-size: 13px; letter-spacing: .2px; }
-tr:hover td { background: rgba(56, 189, 248, 0.035); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-blue); box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 10px 13px; text-align: left; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.55; }
+th { background: rgba(8, 14, 28, 0.92); color: var(--text-secondary); font-weight: 600; white-space: nowrap; font-size: 12.5px; letter-spacing: .25px; position: sticky; top: 0; z-index: 2; }
+tr:hover td { background: rgba(56, 189, 248, 0.045); }
 .evidence-box {
   font-size: 14.5px;
   line-height: 1.7;
@@ -1436,8 +1452,8 @@ body.reduced-motion .mob-flow-acc-bar-fill {
   }
 }
 
-/* ---------- 中等螢幕：頂部導覽允許換行 ---------- */
-@media (max-width: 1280px) {
+/* ---------- 中等螢幕：5 分頁導覽提早於 1380px 換行 ---------- */
+@media (max-width: 1380px) {
   header { flex-wrap: wrap; gap: 10px 18px; }
   .mode-switcher { order: 3; width: 100%; justify-content: stretch; }
   .mode-switcher .mode-btn { flex: 1; justify-content: center; }
@@ -1535,6 +1551,196 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
   margin: 0 0 12px 0; font-size: 12.5px; color: var(--text-secondary);
 }
 .export-btn { white-space: nowrap; }
+
+/* =====================================================================
+   非阻塞式 Toast 通知系統 (.toast-stack / .toast-item)
+   ===================================================================== */
+.toast-stack {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(11, 18, 34, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent-blue);
+  color: var(--text-primary);
+  box-shadow: 0 14px 36px rgba(2, 6, 23, 0.65);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-line;
+  animation: toastSlideIn 0.2s ease-out;
+}
+.toast-item.toast-success { border-left-color: var(--accent-emerald); }
+.toast-item.toast-warn { border-left-color: var(--accent-orange); }
+.toast-item.toast-error { border-left-color: var(--accent-red); }
+.toast-item.toast-info { border-left-color: var(--accent-blue); }
+.toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.toast-close:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+@keyframes toastSlideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (max-width: 768px) {
+  .toast-stack { bottom: 72px; right: 12px; left: 12px; max-width: none; }
+}
+
+/* =====================================================================
+   長天期模擬投組中心 (.pp-*)
+   ===================================================================== */
+.pp-banner {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin-bottom: 18px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.pp-banner-title { font-size: 17px; font-weight: 800; color: #f8fafc; }
+.pp-banner-sub { font-size: 13.5px; color: var(--text-body); margin-top: 4px; line-height: 1.55; }
+.pp-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.pp-kpi-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+}
+.pp-kpi-label { font-size: 12.5px; color: var(--text-secondary); font-weight: 600; margin-bottom: 6px; }
+.pp-kpi-val { font-size: 22px; font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.pp-kpi-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
+.pp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.pp-badge-buy { background: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.4); }
+.pp-badge-sell { background: rgba(244, 63, 94, 0.16); color: #fb7185; border-color: rgba(244, 63, 94, 0.4); }
+.pp-badge-hold { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); }
+.pp-badge-div { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+.pp-panel {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-card);
+}
+.pp-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.pp-panel-title { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+.pp-panel-desc { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+.pp-chart-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pp-tab-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .15s;
+}
+.pp-tab-btn:hover { color: #fff; border-color: var(--accent-blue); }
+.pp-tab-btn.active { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.55); }
+.pp-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 18px; margin-bottom: 18px; }
+@media (max-width: 600px) { .pp-grid-2 { grid-template-columns: minmax(0, 1fr); } }
+.pp-marker-detail {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.pp-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pp-field label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.pp-field input, .pp-field select { width: 100%; }
+.pp-preview-box {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--text-body);
+  margin-bottom: 12px;
+}
+.pp-table-wrap { overflow-x: auto; max-height: 440px; border-radius: 10px; border: 1px solid var(--border-soft); }
+.pp-briefing-box {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent-emerald);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--text-body);
+  white-space: pre-wrap;
+}
+.pp-status-line {
+  font-size: 13px;
+  color: var(--text-secondary);
+  padding: 8px 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
 </style>
 </head>
 <body>
@@ -2290,7 +2496,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 1：台灣與美國 ETF 初級市場資金淨流向圖</div>
-                <div style="font-size:14px; color:#94a3b8;">時間範圍：2026年11月最新統計｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量</div>
+                <div id="etfChart1Sub" style="font-size:14px; color:#94a3b8;">時間範圍：最新統計｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量</div>
               </div>
               <select id="chart1MarketSwitch" onchange="renderChart1Flows()" style="font-size:14px;">
                 <option value="ALL">同時顯示台灣與美國主力 ETF</option>
@@ -2305,7 +2511,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 7：ETF 風險與報酬比較散點圖 (Risk vs. Return)</div>
-                <div style="font-size:14px; color:#94a3b8;">X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模 ｜ 資料日期：2026-11-20</div>
+                <div id="etfChart7Sub" style="font-size:14px; color:#94a3b8;">X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模</div>
               </div>
               <select id="chart7HorizonSwitch" onchange="renderChart7RiskReturn()" style="font-size:14px;">
                 <option value="1Y">近 1 年含息總報酬 (%)</option>
@@ -2322,13 +2528,13 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
         <div class="etf-grid-2">
           <div class="etf-clean-card">
             <div style="font-size:19px; font-weight:800; color:#f8fafc; margin-bottom:4px;">圖 2：ETF 長期配置分數排行圖（模型 A｜3～10年視角）</div>
-            <div style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通（資料日期：2026-11-21）</div>
+            <div id="etfChart2Sub" style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通</div>
             <div id="etfChart2LongScoreBox"></div>
           </div>
 
           <div class="etf-clean-card">
             <div style="font-size:19px; font-weight:800; color:#f8fafc; margin-bottom:4px;">圖 3：ETF 短中期進場環境動能圖（模型 B｜1～12個月視角）</div>
-            <div style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高（資料日期：2026-11-21）</div>
+            <div id="etfChart3Sub" style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高</div>
             <div id="etfChart3ShortScoreBox"></div>
           </div>
         </div>
@@ -2354,7 +2560,7 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 5：ETF 底層前十大持股與產業配置視覺分布圖</div>
-                <div style="font-size:14px; color:#94a3b8;">選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構（資料日期：2026-11-20）</div>
+                <div id="etfChart5Sub" style="font-size:14px; color:#94a3b8;">選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構</div>
               </div>
               <select id="chart5EtfSelect" onchange="renderChart5HoldingsDist()" style="font-size:14px;"></select>
             </div>
@@ -2686,6 +2892,53 @@ function renderFreshnessPanel() {
     </div>`;
 }
 
+// ---- 非阻塞式 Toast 通知系統 ----
+function dismissToast(id) {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById(id);
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
+function showToast(message, kind = 'info', durationMs = 4600) {
+  if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return false;
+  let stack = document.getElementById('toastStackContainer');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'toastStackContainer';
+    stack.className = 'toast-stack';
+    stack.setAttribute('aria-live', 'polite');
+    document.body.appendChild(stack);
+  }
+  const id = 'toast_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+  const item = document.createElement('div');
+  item.id = id;
+  const safeKind = ['success', 'warn', 'error', 'info'].includes(kind) ? kind : 'info';
+  item.className = 'toast-item toast-' + safeKind;
+  item.setAttribute('role', 'status');
+  const text = document.createElement('div');
+  text.textContent = String(message || '');
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', '關閉通知');
+  close.textContent = '✕';
+  close.onclick = () => dismissToast(id);
+  item.appendChild(text);
+  item.appendChild(close);
+  stack.appendChild(item);
+  while (stack.children.length > 5) stack.removeChild(stack.firstChild);
+  if (durationMs > 0 && typeof setTimeout === 'function') {
+    setTimeout(() => dismissToast(id), durationMs);
+  }
+  return true;
+}
+
+function notifyUser(message, kind = 'info') {
+  if (!showToast(message, kind)) {
+    if (typeof alert === 'function') alert(message);
+  }
+}
+
 // 時間軸 6 大歷史節點真實數據快照 (用於時間軸播放器與熱度圖動態連動)
 
 const TIMELINE_SNAPSHOTS = [
@@ -2806,7 +3059,23 @@ function updateQuickJumpBar(mode) {
   }
 }
 
-function setAppMode(mode) {
+const APP_MODE_HASH = { A: 'overview', B: 'analysis', C: 'research', ETF: 'etf', PORT: 'portfolio' };
+const HASH_TO_MODE = {
+  overview: 'A', a: 'A',
+  analysis: 'B', b: 'B',
+  research: 'C', c: 'C',
+  etf: 'ETF',
+  portfolio: 'PORT', port: 'PORT',
+};
+
+function resolveInitialModeFromHash() {
+  const raw = (typeof location !== 'undefined' && location.hash)
+    ? location.hash.replace(/^#\/?/, '').trim().toLowerCase()
+    : '';
+  return HASH_TO_MODE[raw] || null;
+}
+
+function setAppMode(mode, opts = {}) {
   APP_MODE = mode;
   document.getElementById('btnModeA').className = 'mode-btn' + (mode === 'A' ? ' active-A' : '');
   document.getElementById('btnModeB').className = 'mode-btn' + (mode === 'B' ? ' active-B' : '');
@@ -2866,7 +3135,18 @@ function setAppMode(mode) {
     if (layerPort) layerPort.style.display = 'block';
   }
   updateQuickJumpBar(mode);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!(opts && opts.skipHash)) {
+    const targetHash = APP_MODE_HASH[mode];
+    try {
+      if (typeof history !== 'undefined' && history && typeof history.replaceState === 'function' && typeof location !== 'undefined' && targetHash) {
+        const nextHash = '#' + targetHash;
+        if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+      }
+    } catch (e) {}
+  }
+  if (!(opts && opts.skipScroll) && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 }
 
 function toggleReducedMotion() {
@@ -5130,15 +5410,16 @@ async function submitNewThresholds() {
 async function submitCompanyRemap() {
   const code = document.getElementById('remap_code').value.trim();
   const ind = document.getElementById('remap_ind').value;
-  if (!code) { alert('請輸入公司代號'); return; }
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+  if (!code) { _notify('請輸入公司代號', 'warn'); return; }
   const res = await apiPost('/api/update_governance', { action_type: 'COMPANY_MAPPING', company_code: code, mapped_industry_id: ind });
   const data = await res.json();
   if (data.status === 'ok') {
     STATE = data.dashboard;
     renderAll();
-    alert(`已成功將公司 ${code} 歸屬調整至 ${ind} 並重新計算產業匯總！`);
+    _notify(`已成功將公司 ${code} 歸屬調整至 ${ind} 並重新計算產業匯總！`, 'success');
   } else {
-    alert(`錯誤：${data.message || res.status}`);
+    _notify(`錯誤：${data.message || res.status}`, 'error');
   }
 }
 
@@ -6374,16 +6655,43 @@ function openEtfDetailDrawer(etfCode) {
    第五區視覺化圖表 1～7 渲染引擎（清楚標示時間範圍、單位與資料日期）
    ========================================================================= */
 // 圖 1：台灣與美國 ETF 初級市場資金淨流向圖
+function getLatestEtfLiveDate() {
+  const etfs = (STATE && STATE.etf_center && STATE.etf_center.etfs) || [];
+  const dates = etfs
+    .map(e => (e.live && e.live.last_date) || e.trade_date || '')
+    .map(d => String(d).slice(0, 10))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (dates.length) return dates[dates.length - 1];
+  return STATE && STATE.generated_at ? String(STATE.generated_at).slice(0, 10) : '最新';
+}
+
+function updateEtfChartDateSubtitles() {
+  if (typeof document === 'undefined') return;
+  const d = getLatestEtfLiveDate();
+  const s1 = document.getElementById('etfChart1Sub');
+  if (s1) s1.textContent = `資料基準日：${d}（台股即時 / 美股種子）｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量`;
+  const s2 = document.getElementById('etfChart2Sub');
+  if (s2) s2.textContent = `滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通（台股即時基準：${d}）`;
+  const s3 = document.getElementById('etfChart3Sub');
+  if (s3) s3.textContent = `滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高（台股即時基準：${d}）`;
+  const s5 = document.getElementById('etfChart5Sub');
+  if (s5) s5.textContent = `選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構（持股基本面資料基準：${d}）`;
+  const s7 = document.getElementById('etfChart7Sub');
+  if (s7) s7.textContent = `X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模 ｜ 資料基準：${d}`;
+}
+
 function renderChart1Flows() {
   const box = document.getElementById('etfChart1FlowsBox');
   if (!box || !STATE || !STATE.etf_center) return;
+  updateEtfChartDateSubtitles();
   const mkt = (document.getElementById('chart1MarketSwitch') || {}).value || 'ALL';
   let list = [...(STATE.etf_center.etfs || [])].filter(e => e.listing_market === 'TW' || e.listing_market === 'US');
   if (mkt !== 'ALL') list = list.filter(e => e.listing_market === mkt);
   // 沒有數字的 (台股 ETF 沒有官方初級市場申贖資料) 不畫成 0
   const noFlow = list.filter(e => e.primary_net_flow_value === null || e.primary_net_flow_value === undefined).length;
   list = list.filter(e => e.primary_net_flow_value !== null && e.primary_net_flow_value !== undefined);
-  setSourceNote('etfChart1FlowsBox', 'etfChart1Note', noFlow ? `ℹ️ 有 ${noFlow} 檔 ETF 沒有初級市場申贖數字，未畫入（上市 ETF 的近 1 月淨申購由官方發行單位數的變化估算，要累積滿約一個月才有；上櫃 ETF 沒有官方來源）；圖上美股數字為手寫種子值（2026-11 前後），不會更新。` : '');
+  setSourceNote('etfChart1FlowsBox', 'etfChart1Note', noFlow ? `ℹ️ 有 ${noFlow} 檔 ETF 沒有初級市場申贖數字，未畫入（上市 ETF 的近 1 月淨申購由官方發行單位數的變化估算，要累積滿約一個月才有；上櫃 ETF 沒有官方來源）；圖上美股數字為手寫種子值，不會隨日排程變動。` : '');
 
   // 依絕對流量排序取前 12 檔代表
   list.sort((a, b) => Math.abs(b.primary_net_flow_value || 0) - Math.abs(a.primary_net_flow_value || 0));
@@ -6439,10 +6747,10 @@ function renderChart2And3Scores() {
   const note = '台股為官方行情即時公式評分、美股為手寫評分，尺度不同，因此分開排名、不互相比較。';
   boxA.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
     + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA)
-    + heading('🇺🇸 美股（手寫評分，2026-11-21 前後）') + rowsHtml(top(seedOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
+    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
   boxB.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
     + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB)
-    + heading('🇺🇸 美股（手寫評分，2026-11-21 前後）') + rowsHtml(top(seedOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
+    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
 }
 
 // 圖 4：台股 ETF 近一年實際價格走勢 (可切換 1Y / 3Y / 5Y；3Y、5Y 沒有官方實際走勢，會顯示說明而不畫曲線)
@@ -7143,18 +7451,20 @@ async function triggerNewMultiAgentSession() {
       saveMultiAgentLocalOverrides();
       renderArgonMultiAgentCenter();
       switchMultiAgentTab('DEBATE');
-      alert('已完成新一輪 6 位 Agent 獨立研究與兩輪交叉辯論！請至「② 研究討論室」與「③ 改善提案中心」檢視。');
+      const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+      _notify('已完成新一輪 6 位 Agent 獨立研究與兩輪交叉辯論！請至「② 研究討論室」與「③ 改善提案中心」檢視。', 'success');
       return;
     }
     throw new Error('Unexpected payload');
   } catch (e) {
+    const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
     if (!runCloudClientMultiAgentSession(topic)) {
-      alert(`ℹ️ 目前顯示的是後端在每次同步時以即時資料產生的稽核（${STATE.multi_agent_center.session_id}）。此環境沒有後端 API，無法在瀏覽器內重新稽核；下一次排程同步 (台灣時間每個交易日約 16:30 與 20:00) 會自動產生新的稽核。`);
+      _notify(`ℹ️ 目前顯示的是後端在每次同步時以即時資料產生的稽核（${STATE.multi_agent_center.session_id}）。此環境沒有後端 API，無法在瀏覽器內重新稽核；下一次排程同步 (台灣時間每個交易日約 16:30 與 20:00) 會自動產生新的稽核。`, 'info');
       return;
     }
     renderArgonMultiAgentCenter();
     switchMultiAgentTab('DEBATE');
-    alert(`✅ 已於雲端互動模式完成新一輪 6 位 Agent 即時研究（${STATE.multi_agent_center.session_id}）！研究結果已自動保存並切換至「② 研究討論室」。`);
+    _notify(`✅ 已於雲端互動模式完成新一輪 6 位 Agent 即時研究（${STATE.multi_agent_center.session_id}）！研究結果已自動保存並切換至「② 研究討論室」。`, 'success');
   }
 }
 
@@ -7182,12 +7492,13 @@ async function submitProposalDecision(proposalId, decision) {
     'RE_RESEARCH': '使用者要求團隊針對反方意見重新研究'
   };
   const actionLabel = decision === 'APPROVE' ? '已批准' : (decision === 'REJECT' ? '已拒絕' : '已要求重新研究');
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   try {
     const res = await apiPost('/api/multi_agent/proposal_decision', { proposal_id: proposalId, decision, note: noteMap[decision] || decision });
     if (res.status === 400) {
       // 伺服器明確拒絕 (例如已實作的提案不可再變更)：顯示原因，不可當成「離線」而在本機硬改狀態
       const err = await res.json().catch(() => ({}));
-      alert('❌ ' + (err.message || '此操作在提案目前的狀態下不被允許。'));
+      _notify('❌ ' + (err.message || '此操作在提案目前的狀態下不被允許。'), 'error');
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -7198,7 +7509,7 @@ async function submitProposalDecision(proposalId, decision) {
       renderArgonMultiAgentCenter();
       const skipped = data.proposal && data.proposal.skipped;
       if (skipped && skipped.length) {
-        alert(`ℹ️ ${actionLabel}完成：已套用 ${(data.proposal.applied || []).length} 筆，略過 ${skipped.length} 筆（目前狀態不允許此操作，例如已實作的提案）。`);
+        _notify(`ℹ️ ${actionLabel}完成：已套用 ${(data.proposal.applied || []).length} 筆，略過 ${skipped.length} 筆（目前狀態不允許此操作，例如已實作的提案）。`, 'warn');
       }
       return;
     }
@@ -7217,14 +7528,14 @@ async function submitProposalDecision(proposalId, decision) {
         touched++;
       });
       if (!touched) {
-        alert('❌ 此操作在提案目前的狀態下不被允許（例如已實作的提案不可再批准、拒絕或退回）。');
+        _notify('❌ 此操作在提案目前的狀態下不被允許（例如已實作的提案不可再批准、拒絕或退回）。', 'error');
         return;
       }
       const nowStr = new Date().toLocaleTimeString('zh-TW', { hour12: false });
       ma.last_decision_banner = `${actionLabel} ${proposalId === 'ALL' ? '全部提案' : proposalId}（${nowStr} 已儲存）`;
       saveMultiAgentLocalOverrides();
       renderArgonMultiAgentCenter();
-      alert(`✅ ${actionLabel}${proposalId === 'ALL' ? `（套用 ${touched} 筆${skipped ? `，略過 ${skipped} 筆不允許的` : ''}）` : ' ' + proposalId}！狀態已更新並儲存（重新整理頁面也不會遺失）。`);
+      _notify(`✅ ${actionLabel}${proposalId === 'ALL' ? `（套用 ${touched} 筆${skipped ? `，略過 ${skipped} 筆不允許的` : ''}）` : ' ' + proposalId}！狀態已更新並儲存（重新整理頁面也不會遺失）。`, 'success');
     }
   }
 }
@@ -7544,10 +7855,11 @@ function renderArgonMultiAgentCenter() {
 
 
 async function probeLiveSources() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   try {
     const res = await apiPost('/api/probe_sources', {});
     if (res.status === 401 || res.status === 403) {
-      alert('❌ 管理權杖錯誤或未提供，無法觸發同步。');
+      _notify('❌ 管理權杖錯誤或未提供，無法觸發同步。', 'error');
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -7555,7 +7867,7 @@ async function probeLiveSources() {
     if (data.status === 'ok') {
       STATE = data.dashboard;
       renderAll();
-      alert('✅ 已完成本地官方 OpenAPI 即時同步與連線檢測！');
+      _notify('✅ 已完成本地官方 OpenAPI 即時同步與連線檢測！', 'success');
       return;
     }
     throw new Error('Unexpected response');
@@ -7567,8 +7879,7 @@ async function probeLiveSources() {
         STATE = fresh;
         loadMultiAgentLocalOverrides();
         renderAll();
-        alert(`✅ 已重新同步雲端最新快照！
-資料更新時間：${STATE.generated_at || '最新'}`);
+        _notify(`✅ 已重新同步雲端最新快照！\n資料更新時間：${STATE.generated_at || '最新'}`, 'success');
         return;
       }
     } catch (dataErr) {}
@@ -7578,22 +7889,31 @@ async function probeLiveSources() {
         const htmlText = await freshRes.text();
         const doc = new DOMParser().parseFromString(htmlText, 'text/html');
         const parsed = readEmbeddedSnapshot(doc);
-        {
-          if (parsed) {
-            STATE = parsed;
-            loadMultiAgentLocalOverrides();
-            renderAll();
-            alert(`✅ 已重新同步雲端最新快照！\n資料更新時間：${STATE.generated_at || '最新'}\n（雲端排程於每個交易日台灣時間 16:30 與 20:00 自動抓取 TWSE / TPEx / MOPS 更新）`);
-            return;
-          }
+        if (parsed) {
+          STATE = parsed;
+          loadMultiAgentLocalOverrides();
+          renderAll();
+          _notify(`✅ 已重新同步雲端最新快照！\n資料更新時間：${STATE.generated_at || '最新'}\n（雲端排程於每個交易日台灣時間 16:30 與 20:00 自動抓取 TWSE / TPEx / MOPS 更新）`, 'success');
+          return;
         }
       }
     } catch (innerErr) {}
-    alert(`ℹ️ 目前為雲端快照模式，最新資料時間：${(STATE && STATE.generated_at) || '最新'}。\n雲端排程會於每個交易日台灣時間 16:30 與 20:00 自動抓取最新台股與 ETF 數據並部署。`);
+    _notify(`ℹ️ 目前為雲端快照模式，最新資料時間：${(STATE && STATE.generated_at) || '最新'}。\n雲端排程會於每個交易日台灣時間 16:30 與 20:00 自動抓取最新台股與 ETF 數據並部署。`, 'info');
   }
 }
 
-window.addEventListener('DOMContentLoaded', loadDashboard);
+window.addEventListener('hashchange', () => {
+  if (typeof resolveInitialModeFromHash === 'function' && typeof setAppMode === 'function') {
+    const targetMode = resolveInitialModeFromHash();
+    if (targetMode && targetMode !== APP_MODE) setAppMode(targetMode, { skipHash: true });
+  }
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  const initialMode = (typeof resolveInitialModeFromHash === 'function') ? resolveInitialModeFromHash() : null;
+  if (initialMode && typeof setAppMode === 'function') setAppMode(initialMode, { skipHash: true, skipScroll: true });
+  loadDashboard();
+});
 
 /* =========================================================================
    權重敏感度分析面板：把五維權重 ±5% 擾動後，排名與預警等級還穩不穩？
@@ -7950,7 +8270,8 @@ function downloadBlob(filename, blob) {
 }
 
 function downloadCsv(prefix, columns, rows) {
-  if (!rows.length) { alert('目前沒有可匯出的資料（請檢查篩選條件）。'); return; }
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+  if (!rows.length) { _notify('目前沒有可匯出的資料（請檢查篩選條件）。', 'warn'); return; }
   downloadBlob(exportFilename(prefix, 'csv'), new Blob([buildCsv(columns, rows)], { type: 'text/csv;charset=utf-8' }));
 }
 
@@ -8131,10 +8452,11 @@ function truncateToWidth(ctx, text, maxWidth) {
 const EXPORT_STABILITY_COLORS = { '穩定': '#34d399', '中等': '#fbbf24', '不穩定': '#fb7185' };
 
 function exportIndustriesPng() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   const list = getVisibleIndustries();
   const rated = list.filter(i => !(i.total_weighted_score === null || i.rotation_state === 'INSUFFICIENT_DATA'));
   const unrated = list.filter(i => !rated.includes(i));
-  if (!list.length) { alert('目前沒有可匯出的資料（請檢查篩選條件）。'); return; }
+  if (!list.length) { _notify('目前沒有可匯出的資料（請檢查篩選條件）。', 'warn'); return; }
   const sens = joinSensitivity(STATE);
   const hasSens = rated.some(i => sens[i.industry_id] && (sens[i.industry_id].w || sens[i.industry_id].t));
 
@@ -8268,7 +8590,8 @@ function exportIndustriesPng() {
   ctx.fillText('部分子分數（成長性、基本面等）含內建種子參考資料，並非全部即時更新。本圖僅供研究參考，不構成投資建議。', PAD, fy + 24);
 
   canvas.toBlob(blob => {
-    if (!blob) { alert('圖片產生失敗，請改用 CSV 匯出。'); return; }
+    const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+    if (!blob) { _notify('圖片產生失敗，請改用 CSV 匯出。', 'error'); return; }
     downloadBlob(exportFilename('industry_ranking', 'png'), blob);
   }, 'image/png');
 }
@@ -8930,8 +9253,8 @@ function paperPortfolioMarketChart(pp) {
     const itemsHtml = selGroup.items.map(it =>
       `<span class="badge" style="background:#0f172a; border:1px solid #334155; margin-right:6px; margin-bottom:4px;">${ppActionBadge(it.action)} <strong>${esc(it.ticker)}</strong> ${esc(it.name || '')} ${Number(it.shares || 0).toLocaleString('zh-TW')}股 @ ${Number(it.price || 0).toFixed(2)}（稅費 ${ppFmtTwd(Number(it.fee || 0) + Number(it.tax || 0))}）</span>`
     ).join('');
-    detailHtml = `<div style="margin-top:10px; padding:12px 14px; border-radius:10px; background:#090e1a; border:1px solid #1e293b; font-size:13.5px; line-height:1.65;">
-      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+    detailHtml = `<div class="pp-marker-detail">
+      <div class="pp-panel-head" style="margin-bottom:6px;">
         <strong>📌 ${esc(selGroup.date)} 交易明細</strong>
         <span style="color:#7dd3fc;">${levelNote}</span>
       </div>
@@ -8991,13 +9314,13 @@ function ppFmtPct(val, signed = true) {
 function ppActionBadge(action) {
   const act = String(action || 'HOLD').toUpperCase();
   const map = {
-    BUY: ['#065f46', '#34d399', 'BUY 買進'],
-    SELL: ['#7f1d1d', '#fda4af', 'SELL 賣出'],
-    REBALANCE: ['#1e3a8a', '#93c5fd', 'REBALANCE 再平衡'],
-    HOLD: ['#1e293b', '#cbd5e1', 'HOLD 續抱'],
+    BUY: ['pp-badge pp-badge-buy', 'BUY 買進'],
+    SELL: ['pp-badge pp-badge-sell', 'SELL 賣出'],
+    REBALANCE: ['pp-badge pp-badge-div', 'REBALANCE 再平衡'],
+    HOLD: ['pp-badge pp-badge-hold', 'HOLD 續抱'],
   };
   const cfg = map[act] || map.HOLD;
-  return `<span class="badge" style="background:${cfg[0]}; color:${cfg[1]}; border:1px solid ${cfg[1]}44;">${esc(cfg[2])}</span>`;
+  return `<span class="${cfg[0]}">${esc(cfg[1])}</span>`;
 }
 
 function ppTickerCatalog() {
@@ -9061,11 +9384,12 @@ function paperPortfolioLineChart(curve) {
 }
 
 function loadPaperPortfolioIntoAnalyzer() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   const pp = STATE && STATE.paper_portfolio;
   const st = pp && pp.state;
   const holdings = st && st.holdings ? Object.values(st.holdings) : [];
   if (!holdings.length) {
-    alert('目前模擬投組為「空手（100% 現金）」，尚無 ETF 持股可帶入穿透診斷器。');
+    _notify('目前模擬投組為「空手（100% 現金）」，尚無 ETF 持股可帶入穿透診斷器。', 'warn');
     return;
   }
   const etfSet = new Set(((STATE.etf_center && STATE.etf_center.etfs) || []).map(e => e.etf_code));
@@ -9076,7 +9400,7 @@ function loadPaperPortfolioIntoAnalyzer() {
     }
   });
   if (!next.length) {
-    alert('目前模擬持股（如純個股部位）不在 ETF 清單內，無法帶入 ETF 穿透診斷器。');
+    _notify('目前模擬持股（如純個股部位）不在 ETF 清單內，無法帶入 ETF 穿透診斷器。', 'warn');
     return;
   }
   USER_PORTFOLIO = next;
@@ -9296,96 +9620,96 @@ function renderPaperPortfolio() {
   const excludedTxt = (policy.excluded_tickers || []).join('、') || '00406A、00400A、00631L';
   const coreTxt = coreList.join('、');
   const briefingContent = st.last_briefing_md
-    ? `<pre style="margin-top:10px; white-space:pre-wrap; background:#090e1a; padding:14px 16px; border-radius:10px; border:1px solid #334155; font-family:inherit; font-size:14.5px; line-height:1.75; color:#e2e8f0;">${esc(st.last_briefing_md)}</pre>`
-    : `<div style="margin-top:10px; padding:12px; border-radius:8px; background:#090e1a; color:#94a3b8;">尚未記錄盤後簡報，待第一次決策寫入後自動顯示於此。</div>`;
+    ? `<pre class="pp-briefing-box" style="margin-top:10px;">${esc(st.last_briefing_md)}</pre>`
+    : `<div class="pp-status-line" style="margin-top:10px;">尚未記錄盤後簡報，待第一次決策寫入後自動顯示於此。</div>`;
 
   box.innerHTML = `
-    <div class="etf-section-banner" style="border-left-color:#10b981; margin-bottom:18px;">
+    <div class="pp-banner">
       <div>
-        <div class="etf-section-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div class="pp-banner-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span>💼 長天期台股模擬投資組合經理</span>
           ${ppActionBadge(st.last_action || 'HOLD')}
         </div>
-        <div class="etf-section-sub">
+        <div class="pp-banner-sub">
           帳本來源：<code>portfolio_state.json</code> ＋ <code>trade_log.csv</code>｜估值基準日：${esc(tot.as_of_date || '初始化中')}｜手續費 0.1425% × 6 折（低消 1 元）、證交稅 ETF 0.1% / 個股 0.3%
         </div>
       </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <div class="pp-chart-controls">
         <button class="btn btn-outline" onclick="loadPaperPortfolioIntoAnalyzer()">🔍 帶入 ETF 穿透診斷器</button>
       </div>
     </div>
 
-    <div class="etf-grid-4" style="margin-bottom:18px;">
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">目前總資產淨值（本金 100 萬）</div>
-        <div style="font-size:24px; font-weight:800; color:#f8fafc; margin-top:4px;">${ppFmtTwd(nav)}</div>
-        <div style="font-size:14px; margin-top:4px;">累積報酬：${ppFmtPct(tot.cum_return_pct)}</div>
+    <div class="pp-kpi-grid">
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">目前總資產淨值（本金 100 萬）</div>
+        <div class="pp-kpi-val">${ppFmtTwd(nav)}</div>
+        <div class="pp-kpi-sub">累積報酬：${ppFmtPct(tot.cum_return_pct)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">同期買進並持有 0050（含息）</div>
-        <div style="font-size:24px; font-weight:800; color:#cbd5e1; margin-top:4px;">${ppFmtTwd(bNav)}</div>
-        <div style="font-size:14px; margin-top:4px;">0050 報酬：${ppFmtPct(bench.return_pct)} ｜ Alpha：${ppFmtPct(tot.alpha_vs_0050_pct)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">同期買進並持有 0050（含息）</div>
+        <div class="pp-kpi-val" style="color:var(--text-body);">${ppFmtTwd(bNav)}</div>
+        <div class="pp-kpi-sub">0050 報酬：${ppFmtPct(bench.return_pct)} ｜ Alpha：${ppFmtPct(tot.alpha_vs_0050_pct)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">可用現金（現金比重 ${cashPct.toFixed(1)}%）</div>
-        <div style="font-size:24px; font-weight:800; color:#38bdf8; margin-top:4px;">${ppFmtTwd(cash)}</div>
-        <div style="font-size:13px; color:#94a3b8; margin-top:4px;">待再投入高股息：${ppFmtTwd(st.pending_high_div_cash_twd || 0)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">可用現金（現金比重 ${cashPct.toFixed(1)}%）</div>
+        <div class="pp-kpi-val" style="color:var(--accent-blue);">${ppFmtTwd(cash)}</div>
+        <div class="pp-kpi-sub">待再投入高股息：${ppFmtTwd(st.pending_high_div_cash_twd || 0)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">累積股息與交易成本</div>
-        <div style="font-size:24px; font-weight:800; color:#34d399; margin-top:4px;">${ppFmtTwd(tot.total_dividends_twd || 0)}</div>
-        <div style="font-size:13px; color:#94a3b8; margin-top:4px;">手續費 ${ppFmtTwd(tot.total_fees_paid_twd || 0)} ｜ 證交稅 ${ppFmtTwd(tot.total_tax_paid_twd || 0)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">累積股息與交易成本</div>
+        <div class="pp-kpi-val" style="color:var(--accent-light-green);">${ppFmtTwd(tot.total_dividends_twd || 0)}</div>
+        <div class="pp-kpi-sub">手續費 ${ppFmtTwd(tot.total_fees_paid_twd || 0)} ｜ 證交稅 ${ppFmtTwd(tot.total_tax_paid_twd || 0)}</div>
       </div>
     </div>
 
-    <div id="ppMarketChartCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #38bdf8;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+    <div id="ppMarketChartCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
+      <div class="pp-panel-head">
         <div>
-          <div style="font-size:19px; font-weight:800; color:#f8fafc;">🗺️ 大盤走勢與模擬買賣點標記圖</div>
-          <div style="font-size:13px; color:#94a3b8; margin-top:2px;">
+          <div class="pp-panel-title">🗺️ 大盤走勢與模擬買賣點標記圖</div>
+          <div class="pp-panel-desc">
             ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
           </div>
         </div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === '0050' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('0050')">0050</button>
+        <div class="pp-chart-controls">
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
           <span style="width:1px; height:18px; background:#334155; margin:0 4px;"></span>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1M')">1月</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '3M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('3M')">3月</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1Y' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1Y')">1年</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === 'ALL' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('ALL')">全部</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
         </div>
       </div>
       ${paperPortfolioMarketChart(pp)}
     </div>
 
-    <div id="ppBriefingCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #10b981;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-        <div style="font-size:19px; font-weight:800; color:#f8fafc;">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
+    <div id="ppBriefingCard" class="pp-panel" style="border-left:5px solid var(--accent-emerald);">
+      <div class="pp-panel-head">
+        <div class="pp-panel-title">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
         <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
       </div>
-      <div style="margin-top:8px; font-size:13.5px; color:#cbd5e1; line-height:1.6;">
+      <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
         <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
         <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
       </div>
       ${briefingContent}
     </div>
 
-    <div id="ppCurveCard" class="etf-clean-card" style="margin-bottom:20px;">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:8px;">
+    <div id="ppCurveCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:8px;">
         📈 累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
       </div>
-      <div style="font-size:13px; color:#94a3b8; margin-bottom:10px;">
+      <div class="pp-panel-desc" style="margin-bottom:10px;">
         <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
         <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
       </div>
       ${paperPortfolioLineChart(pp.curve)}
     </div>
 
-    <div id="ppHoldingsCard" class="etf-clean-card" style="margin-bottom:20px;">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:10px;">💼 目前持股明細</div>
-      <div style="overflow-x:auto;">
-        <table style="font-size:14px;">
+    <div id="ppHoldingsCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:10px;">💼 目前持股明細</div>
+      <div class="pp-table-wrap">
+        <table>
           <thead>
             <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
           </thead>
@@ -9394,52 +9718,51 @@ function renderPaperPortfolio() {
       </div>
     </div>
 
-    <div id="ppOrderCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #38bdf8;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+    <div id="ppOrderCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
+      <div class="pp-panel-head">
         <div>
-          <div style="font-size:18px; font-weight:800; color:#f8fafc;">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
-          <div style="font-size:13.5px; color:#94a3b8;">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
+          <div class="pp-panel-title">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
+          <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
         </div>
         ${modeBadgeHtml}
       </div>
       ${modeCalloutHtml}
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:10px;">
-        <label style="font-size:13.5px; color:#cbd5e1;">交易日期
-          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'} />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">操作動作
-          <select id="ppFormAction" onchange="onPpActionChange()" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'}>
+      <div class="pp-form-grid">
+        <div class="pp-field"><label for="ppFormDate">交易日期</label>
+          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
+        </div>
+        <div class="pp-field"><label for="ppFormAction">操作動作</label>
+          <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
             <option value="HOLD">HOLD（續抱觀望）</option>
             <option value="BUY">BUY（買進）</option>
             <option value="SELL">SELL（賣出）</option>
           </select>
-        </label>
+        </div>
       </div>
-      <div id="ppOrderInputsRow" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:10px; opacity:0.45;">
-        <label style="font-size:13.5px; color:#cbd5e1;">核心標的清單
-          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled>
+      <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
+        <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
+          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
             ${tickerOptions}
           </select>
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">或自訂代號（覆寫選單）
-          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">股數（正整數）
-          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">成交價（留空取官方收盤）
-          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
+        </div>
+        <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
+          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
+        </div>
+        <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
+          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
+        </div>
+        <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
+          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+        </div>
       </div>
-      <div style="margin-bottom:10px;">
-        <label style="font-size:13.5px; color:#cbd5e1; display:block;">決策理由（100 字以內，寫入 trade_log.csv）
-          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" style="width:100%; margin-top:4px; padding:8px 10px;" ${canWrite ? '' : 'disabled'} />
-        </label>
+      <div class="pp-field" style="margin-bottom:10px;">
+        <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
+        <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
       </div>
-      <div id="ppOrderPreviewBox" style="font-size:13.5px; color:#94a3b8; background:#090e1a; padding:10px 12px; border-radius:8px; margin-bottom:10px;">
+      <div id="ppOrderPreviewBox" class="pp-preview-box">
         預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div class="pp-panel-head" style="margin-bottom:0;">
         <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
           <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
           允許同日追加／覆寫決策紀錄（force）
@@ -9449,10 +9772,10 @@ function renderPaperPortfolio() {
       <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
     </div>
 
-    <div id="ppLogCard" class="etf-clean-card">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
-      <div style="overflow-x:auto;">
-        <table style="font-size:13.5px;">
+    <div id="ppLogCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+      <div class="pp-table-wrap">
+        <table>
           <thead>
             <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
           </thead>

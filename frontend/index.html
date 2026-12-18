@@ -759,7 +759,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 1：台灣與美國 ETF 初級市場資金淨流向圖</div>
-                <div style="font-size:14px; color:#94a3b8;">時間範圍：2026年11月最新統計｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量</div>
+                <div id="etfChart1Sub" style="font-size:14px; color:#94a3b8;">時間範圍：最新統計｜單位：台灣 ETF 為億元(TWD)、美國 ETF 為億美元(USD)｜嚴格區分初級申贖與次級成交量</div>
               </div>
               <select id="chart1MarketSwitch" onchange="renderChart1Flows()" style="font-size:14px;">
                 <option value="ALL">同時顯示台灣與美國主力 ETF</option>
@@ -774,7 +774,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 7：ETF 風險與報酬比較散點圖 (Risk vs. Return)</div>
-                <div style="font-size:14px; color:#94a3b8;">X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模 ｜ 資料日期：2026-11-20</div>
+                <div id="etfChart7Sub" style="font-size:14px; color:#94a3b8;">X 軸：年化波動度 (%) ｜ Y 軸：含息總報酬 (%) ｜ 氣泡大小：基金規模</div>
               </div>
               <select id="chart7HorizonSwitch" onchange="renderChart7RiskReturn()" style="font-size:14px;">
                 <option value="1Y">近 1 年含息總報酬 (%)</option>
@@ -791,13 +791,13 @@
         <div class="etf-grid-2">
           <div class="etf-clean-card">
             <div style="font-size:19px; font-weight:800; color:#f8fafc; margin-bottom:4px;">圖 2：ETF 長期配置分數排行圖（模型 A｜3～10年視角）</div>
-            <div style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通（資料日期：2026-11-21）</div>
+            <div id="etfChart2Sub" style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝適合進一步研究｜橘色＝需注意單一持股集中風險｜藍色＝條件普通</div>
             <div id="etfChart2LongScoreBox"></div>
           </div>
 
           <div class="etf-clean-card">
             <div style="font-size:19px; font-weight:800; color:#f8fafc; margin-bottom:4px;">圖 3：ETF 短中期進場環境動能圖（模型 B｜1～12個月視角）</div>
-            <div style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高（資料日期：2026-11-21）</div>
+            <div id="etfChart3Sub" style="font-size:14px; color:#94a3b8; margin-bottom:14px;">滿分 100 分｜綠色＝條件相對有利｜藍色＝持續觀察｜橘色＝等待更佳條件｜紅色＝風險偏高</div>
             <div id="etfChart3ShortScoreBox"></div>
           </div>
         </div>
@@ -823,7 +823,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 5：ETF 底層前十大持股與產業配置視覺分布圖</div>
-                <div style="font-size:14px; color:#94a3b8;">選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構（資料日期：2026-11-20）</div>
+                <div id="etfChart5Sub" style="font-size:14px; color:#94a3b8;">選擇任一檔 ETF，一眼看清底層單一個股集中度與產業權重結構</div>
               </div>
               <select id="chart5EtfSelect" onchange="renderChart5HoldingsDist()" style="font-size:14px;"></select>
             </div>

@@ -472,15 +472,16 @@ async function submitNewThresholds() {
 async function submitCompanyRemap() {
   const code = document.getElementById('remap_code').value.trim();
   const ind = document.getElementById('remap_ind').value;
-  if (!code) { alert('請輸入公司代號'); return; }
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+  if (!code) { _notify('請輸入公司代號', 'warn'); return; }
   const res = await apiPost('/api/update_governance', { action_type: 'COMPANY_MAPPING', company_code: code, mapped_industry_id: ind });
   const data = await res.json();
   if (data.status === 'ok') {
     STATE = data.dashboard;
     renderAll();
-    alert(`已成功將公司 ${code} 歸屬調整至 ${ind} 並重新計算產業匯總！`);
+    _notify(`已成功將公司 ${code} 歸屬調整至 ${ind} 並重新計算產業匯總！`, 'success');
   } else {
-    alert(`錯誤：${data.message || res.status}`);
+    _notify(`錯誤：${data.message || res.status}`, 'error');
   }
 }
 

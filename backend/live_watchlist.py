@@ -17,6 +17,8 @@
 """
 import statistics
 
+from common import fmt_signed as _sg, safe_float as _num
+
 UNIVERSE_SIZE = 150          # 營收前 N 大
 PER_CATEGORY = 6             # 每個類別最多列幾檔
 STRONG_YOY = 30.0
@@ -27,18 +29,6 @@ MIN_ROWS_TO_REPLACE = 4      # 篩出的檔數少於此值時不取代種子名�
 
 CATEGORIES = ("優先研究", "中長期觀察", "等待估值合理", "基本面或風險不佳")
 EPS_NOTE = "本系統沒有財報 EPS 資料 (只有月營收、本益比與股價淨值比)"
-
-
-def _num(x):
-    try:
-        v = float(x)
-        return None if v != v else v
-    except (TypeError, ValueError):
-        return None
-
-
-def _sg(x, nd=1, unit=""):
-    return "N/A" if x is None else f"{x:+,.{nd}f}{unit}"
 
 
 def industry_pe_medians(companies):

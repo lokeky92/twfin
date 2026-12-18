@@ -16,7 +16,7 @@ ETF 配息與含息報酬：由證交所「除權除息計算結果表」(TWT49U
 import re
 from datetime import date, timedelta
 
-from common import fetch_json, logger, now_iso
+from common import fetch_json, logger, now_iso, safe_float as _num
 
 URL_TWSE = "https://www.twse.com.tw/rwd/zh/exRight/TWT49U?response=json&startDate={s}&endDate={e}"
 URL_TPEX = "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate={s}&endDate={e}&response=json"
@@ -24,13 +24,6 @@ LOOKBACK_DAYS = 400          # 抓取視窗 (比 365 天多一些，涵蓋年初
 WINDOW_DAYS = 365
 MIN_SERIES_FOR_YEAR = 253    # 與價格報酬 (252 個交易日前) 相同
 EXTRA_DIVIDEND_CODES = ("2330",)
-
-
-def _num(x):
-    try:
-        return float(str(x).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
 
 
 def parse_roc_date(text):

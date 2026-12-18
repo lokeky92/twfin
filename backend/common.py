@@ -31,6 +31,28 @@ def now_iso():
     return now_tw().strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
 
+def safe_float(val, default=None):
+    """安全轉換為 float（去除千分位逗號與空白；None、無效字串或 NaN 回傳 default）。"""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return default if v != v else v
+    s = str(val).replace(",", "").strip()
+    if s in ("", "-", "--", "N/A", "null", "None", "X0.00"):
+        return default
+    try:
+        v = float(s)
+        return default if v != v else v
+    except (TypeError, ValueError):
+        return default
+
+
+def fmt_signed(val, nd=1, unit=""):
+    """格式化帶正負號與千分位之數值字串；val 為 None 時回傳 'N/A'。"""
+    return "N/A" if val is None else f"{val:+,.{nd}f}{unit}"
+
+
 # ---------------------------------------------------------------------------
 # HTTP 擷取：每個主機的最小請求間隔 + 指數退避重試
 # ---------------------------------------------------------------------------

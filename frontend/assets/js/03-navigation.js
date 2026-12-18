@@ -49,7 +49,23 @@ function updateQuickJumpBar(mode) {
   }
 }
 
-function setAppMode(mode) {
+const APP_MODE_HASH = { A: 'overview', B: 'analysis', C: 'research', ETF: 'etf', PORT: 'portfolio' };
+const HASH_TO_MODE = {
+  overview: 'A', a: 'A',
+  analysis: 'B', b: 'B',
+  research: 'C', c: 'C',
+  etf: 'ETF',
+  portfolio: 'PORT', port: 'PORT',
+};
+
+function resolveInitialModeFromHash() {
+  const raw = (typeof location !== 'undefined' && location.hash)
+    ? location.hash.replace(/^#\/?/, '').trim().toLowerCase()
+    : '';
+  return HASH_TO_MODE[raw] || null;
+}
+
+function setAppMode(mode, opts = {}) {
   APP_MODE = mode;
   document.getElementById('btnModeA').className = 'mode-btn' + (mode === 'A' ? ' active-A' : '');
   document.getElementById('btnModeB').className = 'mode-btn' + (mode === 'B' ? ' active-B' : '');
@@ -109,7 +125,18 @@ function setAppMode(mode) {
     if (layerPort) layerPort.style.display = 'block';
   }
   updateQuickJumpBar(mode);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!(opts && opts.skipHash)) {
+    const targetHash = APP_MODE_HASH[mode];
+    try {
+      if (typeof history !== 'undefined' && history && typeof history.replaceState === 'function' && typeof location !== 'undefined' && targetHash) {
+        const nextHash = '#' + targetHash;
+        if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+      }
+    } catch (e) {}
+  }
+  if (!(opts && opts.skipScroll) && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 }
 
 function toggleReducedMotion() {

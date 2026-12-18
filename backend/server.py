@@ -177,11 +177,8 @@ def _data_provenance(cur):
     }
 
 
-def _build_dashboard_base():
-    conn = get_connection()
-    cur = conn.cursor()
-
-    # 1. 最新總體經濟指標 (每個 metric_code 取最新一期與歷史序列)
+def _load_macro_and_assets(cur):
+    """載入總體經濟指標（最新值與序列）、資產流向矩陣與情境分析。"""
     cur.execute("""
         SELECT m.*, d.metric_name, d.module_id, d.unit, d.currency, d.statistical_scope,
                d.calculation_method, s.publisher, s.source_url
@@ -190,15 +187,13 @@ def _build_dashboard_base():
         JOIN data_sources s ON d.source_id = s.source_id
         ORDER BY m.metric_code, m.period_covered ASC
     """)
-    all_macro_rows = [dict(r) for r in cur.fetchall()]
-    macro_latest = {}
-    macro_series = {}
-    for r in all_macro_rows:
-        code = r["metric_code"]
-        macro_series.setdefault(code, []).append(r)
-        macro_latest[code] = r
+    macro_latest, macro_series = {}, {}
+    for r in cur.fetchall():
+        d = dict(r)
+        code = d["metric_code"]
+        macro_series.setdefault(code, []).append(d)
+        macro_latest[code] = d
 
-    # 2. 資產配置與資金流向矩陣 (MODULE 02)
     cur.execute("""
         SELECT a.*, s.publisher, s.source_url
         FROM asset_allocation_flows a
@@ -207,13 +202,18 @@ def _build_dashboard_base():
     """)
     asset_flows = [dict(r) for r in cur.fetchall()]
 
-    # 3. 當前啟用的模型版本與權重
+    cur.execute("SELECT * FROM scenario_analyses ORDER BY scenario_id ASC")
+    scenarios = [dict(r) for r in cur.fetchall()]
+    return macro_latest, macro_series, asset_flows, scenarios
+
+
+def _load_governance_and_industries(cur):
+    """載入模型設定、產業評分排行榜、預警、個股研究、資料字典、法人與回測研究報告。"""
     cur.execute("SELECT * FROM model_governance_configs WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
     active_model = dict(cur.fetchone())
     active_model["weights"] = json.loads(active_model["weights_json"])
     active_model["thresholds"] = json.loads(active_model["thresholds_json"])
 
-    # 4. 產業輪動排行榜與未評分清單 (MODULE 04, 05 & PART 4)
     cur.execute("""
         SELECT r.*, t.major_category, t.industry_name, t.sub_sectors,
                t.representative_companies, t.supply_chain_stage, t.data_completeness_pct, t.cycle_stage
@@ -229,7 +229,6 @@ def _build_dashboard_base():
         d["representative_companies"] = json.loads(d["representative_companies"])
         industries.append(d)
 
-    # 5. 趨勢預警中心 (MODULE 07)
     cur.execute("""
         SELECT w.*, t.industry_name, t.major_category, s.publisher, s.source_url
         FROM trend_early_warnings w
@@ -245,7 +244,6 @@ def _build_dashboard_base():
     """)
     warnings = [dict(r) for r in cur.fetchall()]
 
-    # 6. 個股研究中心與四類名單 (MODULE 06)
     cur.execute("""
         SELECT c.*, t.industry_name, t.major_category, s.publisher
         FROM company_research_watchlist c
@@ -260,11 +258,6 @@ def _build_dashboard_base():
     """)
     companies = [dict(r) for r in cur.fetchall()]
 
-    # 7. 情境分析 (PART 5)
-    cur.execute("SELECT * FROM scenario_analyses ORDER BY scenario_id ASC")
-    scenarios = [dict(r) for r in cur.fetchall()]
-
-    # 8. 資料來源清單與資料字典 (PART 3 & PART 11)
     cur.execute("SELECT * FROM data_sources ORDER BY source_id ASC")
     sources = [dict(r) for r in cur.fetchall()]
 
@@ -276,14 +269,12 @@ def _build_dashboard_base():
     """)
     dictionary = [dict(r) for r in cur.fetchall()]
 
-    # 9. 模型歷史版本與審計日誌
     cur.execute("SELECT * FROM model_governance_configs ORDER BY created_at DESC")
     model_versions = [dict(r) for r in cur.fetchall()]
 
     cur.execute("SELECT * FROM ingestion_audit_logs ORDER BY log_id DESC LIMIT 25")
     audit_logs = [dict(r) for r in cur.fetchall()]
 
-    # 10. 三大法人每日/每週/每月/每季資金追蹤 (MODULE 04 & MODULE 08 - 階段二/三)
     cur.execute("""
         SELECT i.*, s.publisher
         FROM institutional_flows i
@@ -292,11 +283,9 @@ def _build_dashboard_base():
     """)
     institutional_flows = [dict(r) for r in cur.fetchall()]
 
-    # 11. 資料品質監控、SLA過期檢測與Z-Score異常通知 (階段二/六)
     cur.execute("SELECT * FROM data_quality_checks ORDER BY check_id ASC")
     dq_checks = [dict(r) for r in cur.fetchall()]
 
-    # 12. 歷史樣本外回測與基準模型比較 (階段五 & PART 8)
     cur.execute("SELECT * FROM backtest_runs ORDER BY run_timestamp DESC")
     backtest_runs = [dict(r) for r in cur.fetchall()]
 
@@ -308,7 +297,6 @@ def _build_dashboard_base():
     """)
     backtest_events = [dict(r) for r in cur.fetchall()]
 
-    # 13. 固定研究報告中心 (每日/每週/每月/每季 - 階段四/六 & PART 6)
     cur.execute("""SELECT * FROM research_reports
                    ORDER BY CASE frequency WHEN '每日' THEN 1 WHEN '每週' THEN 2 WHEN '每月' THEN 3 ELSE 4 END, report_id DESC""")
     research_reports = []
@@ -317,7 +305,25 @@ def _build_dashboard_base():
         d["key_findings"] = json.loads(d["key_findings_json"])
         research_reports.append(d)
 
-    # 14. 全市場上市櫃 Live OpenAPI 統計與前100大公司明細 (1,989家真實公司)
+    return {
+        "active_model": active_model,
+        "industries": industries,
+        "warnings": warnings,
+        "companies": companies,
+        "sources": sources,
+        "dictionary": dictionary,
+        "model_versions": model_versions,
+        "audit_logs": audit_logs,
+        "institutional_flows": institutional_flows,
+        "dq_checks": dq_checks,
+        "backtest_runs": backtest_runs,
+        "backtest_events": backtest_events,
+        "research_reports": research_reports,
+    }
+
+
+def _load_live_market_data(conn, cur, industries):
+    """載入上市櫃 Live OpenAPI 統計、各產業即時匯總指標、前120大公司與重要指數。"""
     cur.execute("""
         SELECT COUNT(*) AS total_companies,
                SUM(CASE WHEN market_type='TWSE' THEN 1 ELSE 0 END) AS twse_count,
@@ -332,7 +338,6 @@ def _build_dashboard_base():
     else:
         live_summary["total_yoy_pct"] = 0.0
 
-    # 各產業由 1,989 家上市櫃公司真實匯總之統計
     cur.execute("""
         SELECT mapped_industry_id,
                COUNT(*) AS company_count,
@@ -347,8 +352,6 @@ def _build_dashboard_base():
         GROUP BY mapped_industry_id
     """)
     live_industry_agg = {r["mapped_industry_id"]: dict(r) for r in cur.fetchall()}
-    for ind in industries:
-        ind["live_agg"] = live_industry_agg.get(ind["industry_id"], {})
 
     # 即時指標 (法人買賣「金額」、成交值、PEG 代理、相對強弱…)：與評分用同一份計算，畫面與分數永遠對得上
     try:
@@ -358,6 +361,7 @@ def _build_dashboard_base():
         logger.exception("即時產業指標計算失敗")
         live_metrics, _info = {}, {}
     for ind in industries:
+        ind["live_agg"] = live_industry_agg.get(ind["industry_id"], {})
         ind["live_metrics"] = live_metrics.get(ind["industry_id"])
 
     cur.execute("""
@@ -382,9 +386,11 @@ def _build_dashboard_base():
            OR rowid IN (SELECT rowid FROM live_market_indices ORDER BY close_index DESC LIMIT 60)
     """, needed)
     live_indices = [dict(r) for r in cur.fetchall()]
+    return live_summary, live_metrics, _info, live_top_companies, live_indices
 
-    # 15. ETF 投資決策中心全套資料 (台灣 ETF + 美國 ETF 雙軌獨立評分、持股穿透、配息拆解、雙軌回測與7問報告)
-    etf_center = {}
+
+def _load_etf_center(cur):
+    """載入 ETF 投資決策中心資料（主檔、雙軌評分、持股穿透、配息拆解、回測與報告）。"""
     try:
         cur.execute("""
             SELECT m.*, d.trade_date, d.close_price, d.change_pct, d.nav_price, d.premium_discount_pct,
@@ -442,7 +448,7 @@ def _build_dashboard_base():
             ec = item["etf_code"]
             item["holdings"] = holdings_by_etf.get(ec, [])
             item["dividend_breakdown"] = div_map.get(ec)
-            item["live"] = live_etf.get(ec)        # 由官方逐日行情算出的指標 (台股 ETF)；其餘為 None
+            item["live"] = live_etf.get(ec)
 
         cur.execute("SELECT * FROM etf_backtest_runs ORDER BY bt_id ASC")
         etf_bts = []
@@ -453,15 +459,25 @@ def _build_dashboard_base():
 
         cur.execute("SELECT * FROM etf_research_reports ORDER BY CASE text_source WHEN 'live' THEN 0 ELSE 1 END, etf_report_id DESC")
         etf_rpts = [dict(r) for r in cur.fetchall()]
-
-        etf_center = {
-            "etfs": etf_list,
-            "backtests": etf_bts,
-            "reports": etf_rpts
-        }
+        return {"etfs": etf_list, "backtests": etf_bts, "reports": etf_rpts}
     except Exception as e:
         logger.exception("ETF 決策中心資料讀取失敗")
-        etf_center = {"error": str(e), "etfs": [], "backtests": [], "reports": []}
+        return {"error": str(e), "etfs": [], "backtests": [], "reports": []}
+
+
+def _build_dashboard_base():
+    conn = get_connection()
+    cur = conn.cursor()
+
+    macro_latest, macro_series, asset_flows, scenarios = _load_macro_and_assets(cur)
+    gov = _load_governance_and_industries(cur)
+    active_model = gov["active_model"]
+    industries = gov["industries"]
+    institutional_flows = gov["institutional_flows"]
+    research_reports = gov["research_reports"]
+
+    live_summary, live_metrics, _info, live_top_companies, live_indices = _load_live_market_data(conn, cur, industries)
+    etf_center = _load_etf_center(cur)
 
     provenance = _data_provenance(cur)
     live_backtest = compute_live_backtest(conn)
@@ -469,6 +485,15 @@ def _build_dashboard_base():
     timeline_history = build_timeline_history(conn)
     strategy_sim = compute_strategy_sim(conn)
     conn.close()
+    warnings = gov["warnings"]
+    companies = gov["companies"]
+    sources = gov["sources"]
+    dictionary = gov["dictionary"]
+    model_versions = gov["model_versions"]
+    audit_logs = gov["audit_logs"]
+    dq_checks = gov["dq_checks"]
+    backtest_runs = gov["backtest_runs"]
+    backtest_events = gov["backtest_events"]
     payload = {
         "generated_at": now_tw().strftime("%Y-%m-%d %H:%M:%S (UTC+8)"),
         "data_provenance": provenance,

@@ -207,8 +207,8 @@ function paperPortfolioMarketChart(pp) {
     const itemsHtml = selGroup.items.map(it =>
       `<span class="badge" style="background:#0f172a; border:1px solid #334155; margin-right:6px; margin-bottom:4px;">${ppActionBadge(it.action)} <strong>${esc(it.ticker)}</strong> ${esc(it.name || '')} ${Number(it.shares || 0).toLocaleString('zh-TW')}股 @ ${Number(it.price || 0).toFixed(2)}（稅費 ${ppFmtTwd(Number(it.fee || 0) + Number(it.tax || 0))}）</span>`
     ).join('');
-    detailHtml = `<div style="margin-top:10px; padding:12px 14px; border-radius:10px; background:#090e1a; border:1px solid #1e293b; font-size:13.5px; line-height:1.65;">
-      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+    detailHtml = `<div class="pp-marker-detail">
+      <div class="pp-panel-head" style="margin-bottom:6px;">
         <strong>📌 ${esc(selGroup.date)} 交易明細</strong>
         <span style="color:#7dd3fc;">${levelNote}</span>
       </div>
@@ -268,13 +268,13 @@ function ppFmtPct(val, signed = true) {
 function ppActionBadge(action) {
   const act = String(action || 'HOLD').toUpperCase();
   const map = {
-    BUY: ['#065f46', '#34d399', 'BUY 買進'],
-    SELL: ['#7f1d1d', '#fda4af', 'SELL 賣出'],
-    REBALANCE: ['#1e3a8a', '#93c5fd', 'REBALANCE 再平衡'],
-    HOLD: ['#1e293b', '#cbd5e1', 'HOLD 續抱'],
+    BUY: ['pp-badge pp-badge-buy', 'BUY 買進'],
+    SELL: ['pp-badge pp-badge-sell', 'SELL 賣出'],
+    REBALANCE: ['pp-badge pp-badge-div', 'REBALANCE 再平衡'],
+    HOLD: ['pp-badge pp-badge-hold', 'HOLD 續抱'],
   };
   const cfg = map[act] || map.HOLD;
-  return `<span class="badge" style="background:${cfg[0]}; color:${cfg[1]}; border:1px solid ${cfg[1]}44;">${esc(cfg[2])}</span>`;
+  return `<span class="${cfg[0]}">${esc(cfg[1])}</span>`;
 }
 
 function ppTickerCatalog() {
@@ -338,11 +338,12 @@ function paperPortfolioLineChart(curve) {
 }
 
 function loadPaperPortfolioIntoAnalyzer() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   const pp = STATE && STATE.paper_portfolio;
   const st = pp && pp.state;
   const holdings = st && st.holdings ? Object.values(st.holdings) : [];
   if (!holdings.length) {
-    alert('目前模擬投組為「空手（100% 現金）」，尚無 ETF 持股可帶入穿透診斷器。');
+    _notify('目前模擬投組為「空手（100% 現金）」，尚無 ETF 持股可帶入穿透診斷器。', 'warn');
     return;
   }
   const etfSet = new Set(((STATE.etf_center && STATE.etf_center.etfs) || []).map(e => e.etf_code));
@@ -353,7 +354,7 @@ function loadPaperPortfolioIntoAnalyzer() {
     }
   });
   if (!next.length) {
-    alert('目前模擬持股（如純個股部位）不在 ETF 清單內，無法帶入 ETF 穿透診斷器。');
+    _notify('目前模擬持股（如純個股部位）不在 ETF 清單內，無法帶入 ETF 穿透診斷器。', 'warn');
     return;
   }
   USER_PORTFOLIO = next;
@@ -573,96 +574,96 @@ function renderPaperPortfolio() {
   const excludedTxt = (policy.excluded_tickers || []).join('、') || '00406A、00400A、00631L';
   const coreTxt = coreList.join('、');
   const briefingContent = st.last_briefing_md
-    ? `<pre style="margin-top:10px; white-space:pre-wrap; background:#090e1a; padding:14px 16px; border-radius:10px; border:1px solid #334155; font-family:inherit; font-size:14.5px; line-height:1.75; color:#e2e8f0;">${esc(st.last_briefing_md)}</pre>`
-    : `<div style="margin-top:10px; padding:12px; border-radius:8px; background:#090e1a; color:#94a3b8;">尚未記錄盤後簡報，待第一次決策寫入後自動顯示於此。</div>`;
+    ? `<pre class="pp-briefing-box" style="margin-top:10px;">${esc(st.last_briefing_md)}</pre>`
+    : `<div class="pp-status-line" style="margin-top:10px;">尚未記錄盤後簡報，待第一次決策寫入後自動顯示於此。</div>`;
 
   box.innerHTML = `
-    <div class="etf-section-banner" style="border-left-color:#10b981; margin-bottom:18px;">
+    <div class="pp-banner">
       <div>
-        <div class="etf-section-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div class="pp-banner-title" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <span>💼 長天期台股模擬投資組合經理</span>
           ${ppActionBadge(st.last_action || 'HOLD')}
         </div>
-        <div class="etf-section-sub">
+        <div class="pp-banner-sub">
           帳本來源：<code>portfolio_state.json</code> ＋ <code>trade_log.csv</code>｜估值基準日：${esc(tot.as_of_date || '初始化中')}｜手續費 0.1425% × 6 折（低消 1 元）、證交稅 ETF 0.1% / 個股 0.3%
         </div>
       </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <div class="pp-chart-controls">
         <button class="btn btn-outline" onclick="loadPaperPortfolioIntoAnalyzer()">🔍 帶入 ETF 穿透診斷器</button>
       </div>
     </div>
 
-    <div class="etf-grid-4" style="margin-bottom:18px;">
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">目前總資產淨值（本金 100 萬）</div>
-        <div style="font-size:24px; font-weight:800; color:#f8fafc; margin-top:4px;">${ppFmtTwd(nav)}</div>
-        <div style="font-size:14px; margin-top:4px;">累積報酬：${ppFmtPct(tot.cum_return_pct)}</div>
+    <div class="pp-kpi-grid">
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">目前總資產淨值（本金 100 萬）</div>
+        <div class="pp-kpi-val">${ppFmtTwd(nav)}</div>
+        <div class="pp-kpi-sub">累積報酬：${ppFmtPct(tot.cum_return_pct)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">同期買進並持有 0050（含息）</div>
-        <div style="font-size:24px; font-weight:800; color:#cbd5e1; margin-top:4px;">${ppFmtTwd(bNav)}</div>
-        <div style="font-size:14px; margin-top:4px;">0050 報酬：${ppFmtPct(bench.return_pct)} ｜ Alpha：${ppFmtPct(tot.alpha_vs_0050_pct)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">同期買進並持有 0050（含息）</div>
+        <div class="pp-kpi-val" style="color:var(--text-body);">${ppFmtTwd(bNav)}</div>
+        <div class="pp-kpi-sub">0050 報酬：${ppFmtPct(bench.return_pct)} ｜ Alpha：${ppFmtPct(tot.alpha_vs_0050_pct)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">可用現金（現金比重 ${cashPct.toFixed(1)}%）</div>
-        <div style="font-size:24px; font-weight:800; color:#38bdf8; margin-top:4px;">${ppFmtTwd(cash)}</div>
-        <div style="font-size:13px; color:#94a3b8; margin-top:4px;">待再投入高股息：${ppFmtTwd(st.pending_high_div_cash_twd || 0)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">可用現金（現金比重 ${cashPct.toFixed(1)}%）</div>
+        <div class="pp-kpi-val" style="color:var(--accent-blue);">${ppFmtTwd(cash)}</div>
+        <div class="pp-kpi-sub">待再投入高股息：${ppFmtTwd(st.pending_high_div_cash_twd || 0)}</div>
       </div>
-      <div class="etf-clean-card" style="padding:16px;">
-        <div style="font-size:13px; color:#94a3b8;">累積股息與交易成本</div>
-        <div style="font-size:24px; font-weight:800; color:#34d399; margin-top:4px;">${ppFmtTwd(tot.total_dividends_twd || 0)}</div>
-        <div style="font-size:13px; color:#94a3b8; margin-top:4px;">手續費 ${ppFmtTwd(tot.total_fees_paid_twd || 0)} ｜ 證交稅 ${ppFmtTwd(tot.total_tax_paid_twd || 0)}</div>
+      <div class="pp-kpi-card">
+        <div class="pp-kpi-label">累積股息與交易成本</div>
+        <div class="pp-kpi-val" style="color:var(--accent-light-green);">${ppFmtTwd(tot.total_dividends_twd || 0)}</div>
+        <div class="pp-kpi-sub">手續費 ${ppFmtTwd(tot.total_fees_paid_twd || 0)} ｜ 證交稅 ${ppFmtTwd(tot.total_tax_paid_twd || 0)}</div>
       </div>
     </div>
 
-    <div id="ppMarketChartCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #38bdf8;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+    <div id="ppMarketChartCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
+      <div class="pp-panel-head">
         <div>
-          <div style="font-size:19px; font-weight:800; color:#f8fafc;">🗺️ 大盤走勢與模擬買賣點標記圖</div>
-          <div style="font-size:13px; color:#94a3b8; margin-top:2px;">
+          <div class="pp-panel-title">🗺️ 大盤走勢與模擬買賣點標記圖</div>
+          <div class="pp-panel-desc">
             ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
           </div>
         </div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === '0050' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('0050')">0050</button>
+        <div class="pp-chart-controls">
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? 'active' : ''}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_SOURCE === '0050' ? 'active' : ''}" onclick="setPpMarketChartSource('0050')">0050</button>
           <span style="width:1px; height:18px; background:#334155; margin:0 4px;"></span>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1M')">1月</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '3M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('3M')">3月</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1Y' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1Y')">1年</button>
-          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === 'ALL' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('ALL')">全部</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1M' ? 'active' : ''}" onclick="setPpMarketChartRange('1M')">1月</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '3M' ? 'active' : ''}" onclick="setPpMarketChartRange('3M')">3月</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === '1Y' ? 'active' : ''}" onclick="setPpMarketChartRange('1Y')">1年</button>
+          <button type="button" class="pp-tab-btn ${PP_MARKET_CHART_RANGE === 'ALL' ? 'active' : ''}" onclick="setPpMarketChartRange('ALL')">全部</button>
         </div>
       </div>
       ${paperPortfolioMarketChart(pp)}
     </div>
 
-    <div id="ppBriefingCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #10b981;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-        <div style="font-size:19px; font-weight:800; color:#f8fafc;">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
+    <div id="ppBriefingCard" class="pp-panel" style="border-left:5px solid var(--accent-emerald);">
+      <div class="pp-panel-head">
+        <div class="pp-panel-title">📋 最新盤後模擬簡報與紀律護欄（預設展開）</div>
         <span class="badge badge-grade-A">最近決策日：${esc(st.last_decision_date || '尚未執行')}</span>
       </div>
-      <div style="margin-top:8px; font-size:13.5px; color:#cbd5e1; line-height:1.6;">
+      <div class="pp-panel-desc" style="color:var(--text-body); line-height:1.6;">
         <span><strong>核心標的池：</strong>${esc(coreTxt)}</span> ｜
         <span><strong>硬性排除：</strong>${esc(excludedTxt)}（及所有主動型 A 結尾 / Covered Call / 槓桿反向 ETF）</span>
       </div>
       ${briefingContent}
     </div>
 
-    <div id="ppCurveCard" class="etf-clean-card" style="margin-bottom:20px;">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:8px;">
+    <div id="ppCurveCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:8px;">
         📈 累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
       </div>
-      <div style="font-size:13px; color:#94a3b8; margin-bottom:10px;">
+      <div class="pp-panel-desc" style="margin-bottom:10px;">
         <span style="margin-right:16px;"><span style="display:inline-block; width:16px; height:3px; background:#10b981; vertical-align:middle; margin-right:4px;"></span>模擬投資組合</span>
         <span><span style="display:inline-block; width:16px; height:3px; background:#94a3b8; border-top:1px dashed #94a3b8; vertical-align:middle; margin-right:4px;"></span>買進持有 0050（含息再投入）</span>
       </div>
       ${paperPortfolioLineChart(pp.curve)}
     </div>
 
-    <div id="ppHoldingsCard" class="etf-clean-card" style="margin-bottom:20px;">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:10px;">💼 目前持股明細</div>
-      <div style="overflow-x:auto;">
-        <table style="font-size:14px;">
+    <div id="ppHoldingsCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:10px;">💼 目前持股明細</div>
+      <div class="pp-table-wrap">
+        <table>
           <thead>
             <tr><th>代號</th><th>名稱</th><th>類別</th><th style="text-align:right;">股數</th><th style="text-align:right;">平均成本</th><th style="text-align:right;">最新收盤</th><th style="text-align:right;">市值</th><th style="text-align:right;">權重</th><th style="text-align:right;">未實現損益</th></tr>
           </thead>
@@ -671,52 +672,51 @@ function renderPaperPortfolio() {
       </div>
     </div>
 
-    <div id="ppOrderCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #38bdf8;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+    <div id="ppOrderCard" class="pp-panel" style="border-left:5px solid var(--accent-blue);">
+      <div class="pp-panel-head">
         <div>
-          <div style="font-size:18px; font-weight:800; color:#f8fafc;">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
-          <div style="font-size:13.5px; color:#94a3b8;">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
+          <div class="pp-panel-title">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
+          <div class="pp-panel-desc">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
         </div>
         ${modeBadgeHtml}
       </div>
       ${modeCalloutHtml}
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:10px;">
-        <label style="font-size:13.5px; color:#cbd5e1;">交易日期
-          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'} />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">操作動作
-          <select id="ppFormAction" onchange="onPpActionChange()" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'}>
+      <div class="pp-form-grid">
+        <div class="pp-field"><label for="ppFormDate">交易日期</label>
+          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" ${canWrite ? '' : 'disabled'} />
+        </div>
+        <div class="pp-field"><label for="ppFormAction">操作動作</label>
+          <select id="ppFormAction" onchange="onPpActionChange()" ${canWrite ? '' : 'disabled'}>
             <option value="HOLD">HOLD（續抱觀望）</option>
             <option value="BUY">BUY（買進）</option>
             <option value="SELL">SELL（賣出）</option>
           </select>
-        </label>
+        </div>
       </div>
-      <div id="ppOrderInputsRow" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:10px; opacity:0.45;">
-        <label style="font-size:13.5px; color:#cbd5e1;">核心標的清單
-          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled>
+      <div id="ppOrderInputsRow" class="pp-form-grid" style="opacity:0.45;">
+        <div class="pp-field"><label for="ppFormTickerSelect">核心標的清單</label>
+          <select id="ppFormTickerSelect" onchange="updatePpOrderPreview()" disabled>
             ${tickerOptions}
           </select>
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">或自訂代號（覆寫選單）
-          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">股數（正整數）
-          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
-        <label style="font-size:13.5px; color:#cbd5e1;">成交價（留空取官方收盤）
-          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" style="width:100%; margin-top:4px; padding:7px 10px;" disabled />
-        </label>
+        </div>
+        <div class="pp-field"><label for="ppFormTickerCustom">或自訂代號（覆寫選單）</label>
+          <input id="ppFormTickerCustom" type="text" placeholder="例如 2330 或 006208" oninput="updatePpOrderPreview()" disabled />
+        </div>
+        <div class="pp-field"><label for="ppFormShares">股數（正整數）</label>
+          <input id="ppFormShares" type="number" min="1" step="1" value="1000" oninput="updatePpOrderPreview()" disabled />
+        </div>
+        <div class="pp-field"><label for="ppFormPrice">成交價（留空取官方收盤）</label>
+          <input id="ppFormPrice" type="number" min="0.01" step="0.01" placeholder="自動帶入官方價" oninput="updatePpOrderPreview()" disabled />
+        </div>
       </div>
-      <div style="margin-bottom:10px;">
-        <label style="font-size:13.5px; color:#cbd5e1; display:block;">決策理由（100 字以內，寫入 trade_log.csv）
-          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" style="width:100%; margin-top:4px; padding:8px 10px;" ${canWrite ? '' : 'disabled'} />
-        </label>
+      <div class="pp-field" style="margin-bottom:10px;">
+        <label for="ppFormReason">決策理由（100 字以內，寫入 trade_log.csv）</label>
+        <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" ${canWrite ? '' : 'disabled'} />
       </div>
-      <div id="ppOrderPreviewBox" style="font-size:13.5px; color:#94a3b8; background:#090e1a; padding:10px 12px; border-radius:8px; margin-bottom:10px;">
+      <div id="ppOrderPreviewBox" class="pp-preview-box">
         預設動作 HOLD：不執行買賣，僅依最新收盤價結算總資產並寫入今日續抱紀錄。
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div class="pp-panel-head" style="margin-bottom:0;">
         <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
           <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
           允許同日追加／覆寫決策紀錄（force）
@@ -726,10 +726,10 @@ function renderPaperPortfolio() {
       <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
     </div>
 
-    <div id="ppLogCard" class="etf-clean-card">
-      <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
-      <div style="overflow-x:auto;">
-        <table style="font-size:13.5px;">
+    <div id="ppLogCard" class="pp-panel">
+      <div class="pp-panel-title" style="margin-bottom:10px;">📜 每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+      <div class="pp-table-wrap">
+        <table>
           <thead>
             <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
           </thead>

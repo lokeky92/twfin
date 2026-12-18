@@ -16,18 +16,21 @@ import copy
 import csv
 import json
 import os
-import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import now_iso, now_tw  # noqa: E402
-from db import DB_PATH, get_connection  # noqa: E402
+from common import now_iso  # noqa: E402
 from live_pulse import to_iso_date  # noqa: E402
+from paper_portfolio_data import (  # noqa: E402
+    BASE_DIR,
+    CORE_UNIVERSE,
+    DEFAULT_DATA_JSON_PATH,
+    collect_market_snapshot,
+    collect_taiex_series,
+)
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_STATE_PATH = os.path.join(BASE_DIR, "portfolio_state.json")
 DEFAULT_LOG_PATH = os.path.join(BASE_DIR, "trade_log.csv")
-DEFAULT_DATA_JSON_PATH = os.path.join(BASE_DIR, "docs", "data.json")
 
 
 def get_default_paths():
@@ -38,7 +41,6 @@ def get_default_paths():
 
 INITIAL_CAPITAL_TWD = 1_000_000.0
 BENCHMARK_TICKER = "0050"
-CORE_UNIVERSE = ("0050", "006208", "0052", "2330", "0056", "00878", "00919", "00713", "00891")
 MARKET_CAP_TICKERS = ("0050", "006208", "0052")
 HIGH_DIVIDEND_TICKERS = ("0056", "00878", "00919", "00713")
 EXCLUDED_TICKERS = {"00406A", "00400A", "00631L"}
@@ -353,6 +355,95 @@ def mark_to_market(state, prices_by_ticker, as_of_date, names_by_ticker=None, no
     return s
 
 
+def _resolve_execution_price(ticker, requested_price, prices_by_ticker):
+    """優先取官方收盤價；若外部委託有指定價格且偏離官方價逾 5% 則拒絕。"""
+    official_px = prices_by_ticker.get(ticker)
+    if official_px is not None and official_px > 0:
+        if requested_price is not None and float(requested_price) > 0:
+            if abs(float(requested_price) - float(official_px)) / float(official_px) > 0.05:
+                raise InvalidDecisionError(
+                    f"{ticker} 委託價格 {requested_price} 偏離當日官方收盤價 {official_px} 超過 5%，已拒絕"
+                )
+        return float(official_px)
+    if requested_price is not None and float(requested_price) > 0:
+        return float(requested_price)
+    raise InvalidDecisionError(f"{ticker} 查無當日有效收盤價，無法成交")
+
+
+def _execute_single_order(state, order, trade_date, prices_by_ticker, names, lev_set, decision_source, reason):
+    """驗證並執行單筆 BUY / SELL 委託，就地更新 state 並回傳對應成交日誌列。"""
+    act = str(order.get("action") or "").strip().upper()
+    if act not in ("BUY", "SELL"):
+        raise InvalidDecisionError(f"不支援的委託動作：{act!r}")
+
+    ticker = str(order.get("ticker") or "").strip().upper()
+    name = str(order.get("name") or names.get(ticker) or ticker)
+    shares_raw = order.get("shares")
+    if isinstance(shares_raw, bool) or not isinstance(shares_raw, (int, float)) or int(shares_raw) != float(shares_raw) or int(shares_raw) <= 0:
+        raise InvalidDecisionError(f"{ticker} 股數必須為正整數：{shares_raw!r}")
+    shares = int(shares_raw)
+
+    if act == "BUY":
+        blocked, blk_msg = is_excluded_ticker(ticker, name=name, is_leveraged=(ticker in lev_set))
+        if blocked:
+            raise PolicyViolationError(blk_msg)
+
+    exec_price = _resolve_execution_price(ticker, order.get("price"), prices_by_ticker)
+    gross = round(shares * exec_price, 2)
+    fee, tax = calc_trade_costs(act, ticker, gross, state.get("fee_config"))
+
+    if act == "BUY":
+        total_out = round(gross + fee, 2)
+        if total_out > float(state["cash_twd"]) + 1e-6:
+            raise InsufficientCashError(
+                f"買進 {ticker} {shares} 股需 NT$ {total_out:,.2f}（含手續費 {fee}），超過可用現金 NT$ {state['cash_twd']:,.2f}"
+            )
+        state["cash_twd"] = round(float(state["cash_twd"]) - total_out, 2)
+        net_cash_flow = -total_out
+        h = state["holdings"].get(ticker)
+        if h:
+            old_shares = int(h["shares"])
+            new_shares = old_shares + shares
+            h["shares"] = new_shares
+            h["avg_cost"] = round((float(h["avg_cost"]) * old_shares + total_out) / new_shares, 4)
+            h["last_price"] = round(exec_price, 4)
+            h["name"] = name
+        else:
+            state["holdings"][ticker] = {
+                "ticker": ticker, "name": name, "asset_type": classify_asset_type(ticker),
+                "shares": shares, "avg_cost": round(total_out / shares, 4), "last_price": round(exec_price, 4),
+                "first_buy_date": trade_date, "market_value_twd": gross, "unrealized_pnl_twd": float(-fee),
+                "unrealized_pnl_pct": round((-fee / total_out) * 100.0, 2) if total_out > 0 else 0.0, "weight_pct": 0.0,
+            }
+        if ticker in MARKET_CAP_TICKERS and float(state.get("pending_high_div_cash_twd", 0.0)) > 0:
+            state["pending_high_div_cash_twd"] = round(max(0.0, float(state["pending_high_div_cash_twd"]) - total_out), 2)
+    else:
+        h = state["holdings"].get(ticker)
+        held_shares = int(h["shares"]) if h else 0
+        if shares > held_shares:
+            raise InsufficientSharesError(f"賣出 {ticker} {shares} 股超過目前庫存 {held_shares} 股")
+        net_in = round(gross - fee - tax, 2)
+        state["cash_twd"] = round(float(state["cash_twd"]) + net_in, 2)
+        net_cash_flow = net_in
+        realized = round(net_in - float(h["avg_cost"]) * shares, 2)
+        state["totals"]["realized_pnl_twd"] = round(float(state["totals"].get("realized_pnl_twd", 0.0)) + realized, 2)
+        rem = held_shares - shares
+        if rem == 0:
+            del state["holdings"][ticker]
+        else:
+            h["shares"] = rem
+            h["last_price"] = round(exec_price, 4)
+
+    state["totals"]["total_fees_paid_twd"] = int(state["totals"].get("total_fees_paid_twd", 0)) + fee
+    state["totals"]["total_tax_paid_twd"] = int(state["totals"].get("total_tax_paid_twd", 0)) + tax
+    return {
+        "date": trade_date, "action": act, "ticker": ticker, "name": name, "shares": shares,
+        "price": round(exec_price, 4), "gross_amount": round(gross, 2), "fee": fee, "tax": tax,
+        "net_cash_flow": round(net_cash_flow, 2), "cash_after": state["cash_twd"],
+        "decision_source": decision_source, "reason": reason,
+    }
+
+
 def validate_and_apply_decision(
     state,
     decision,
@@ -365,14 +456,6 @@ def validate_and_apply_decision(
 ):
     """
     驗證並套用單日模擬決策（BUY / SELL / HOLD）。
-    decision 格式：
-      {
-        "trade_date": "2026-12-18",
-        "action": "HOLD" | "BUY" | "SELL" | "REBALANCE",
-        "orders": [{"action": "BUY", "ticker": "0050", "shares": 1000, "price": 91.1}],
-        "reason": "100 字以內決策理由",
-        "briefing_md": "完整簡報文字 (選填)"
-      }
     回傳 (new_state, log_rows)。
     """
     if not isinstance(decision, dict):
@@ -390,7 +473,6 @@ def validate_and_apply_decision(
     reason = truncate_reason(decision.get("reason"))
     orders = list(decision.get("orders") or [])
 
-    # 容許舊式單筆欄位直接寫在頂層
     top_action = str(decision.get("action") or ("HOLD" if not orders else "REBALANCE")).strip().upper()
     if not orders and top_action in ("BUY", "SELL") and decision.get("ticker"):
         orders = [{
@@ -402,122 +484,15 @@ def validate_and_apply_decision(
 
     s = copy.deepcopy(state)
     _ensure_benchmark_initialized(s, prices_by_ticker, trade_date)
-    log_rows = []
-    executed_actions = []
+    log_rows, executed_actions = [], []
 
     for od in orders:
         act = str(od.get("action") or "").strip().upper()
         if act == "HOLD":
             continue
-        if act not in ("BUY", "SELL"):
-            raise InvalidDecisionError(f"不支援的委託動作：{act!r}")
-
-        ticker = str(od.get("ticker") or "").strip().upper()
-        name = str(od.get("name") or names.get(ticker) or ticker)
-        shares_raw = od.get("shares")
-        if isinstance(shares_raw, bool) or not isinstance(shares_raw, (int, float)) or int(shares_raw) != float(shares_raw) or int(shares_raw) <= 0:
-            raise InvalidDecisionError(f"{ticker} 股數必須為正整數：{shares_raw!r}")
-        shares = int(shares_raw)
-
-        # 強制檢查排除清單（僅買進擋下，若先前誤持有可允許賣出清理）
-        if act == "BUY":
-            blocked, blk_msg = is_excluded_ticker(ticker, name=name, is_leveraged=(ticker in lev_set))
-            if blocked:
-                raise PolicyViolationError(blk_msg)
-
-        official_px = prices_by_ticker.get(ticker)
-        req_px = od.get("price")
-        if official_px is not None and official_px > 0:
-            if req_px is not None and float(req_px) > 0:
-                diff_ratio = abs(float(req_px) - float(official_px)) / float(official_px)
-                if diff_ratio > 0.05:
-                    raise InvalidDecisionError(
-                        f"{ticker} 委託價格 {req_px} 偏離當日官方收盤價 {official_px} 超過 5%，已拒絕"
-                    )
-            exec_price = float(official_px)
-        elif req_px is not None and float(req_px) > 0:
-            exec_price = float(req_px)
-        else:
-            raise InvalidDecisionError(f"{ticker} 查無當日有效收盤價，無法成交")
-
-        gross = round(shares * exec_price, 2)
-        fee, tax = calc_trade_costs(act, ticker, gross, s.get("fee_config"))
-
-        if act == "BUY":
-            total_out = round(gross + fee, 2)
-            if total_out > float(s["cash_twd"]) + 1e-6:
-                raise InsufficientCashError(
-                    f"買進 {ticker} {shares} 股需 NT$ {total_out:,.2f}（含手續費 {fee}），超過可用現金 NT$ {s['cash_twd']:,.2f}"
-                )
-            s["cash_twd"] = round(float(s["cash_twd"]) - total_out, 2)
-            net_cash_flow = -total_out
-            h = s["holdings"].get(ticker)
-            if h:
-                old_shares = int(h["shares"])
-                old_cost_total = float(h["avg_cost"]) * old_shares
-                new_shares = old_shares + shares
-                h["shares"] = new_shares
-                h["avg_cost"] = round((old_cost_total + total_out) / new_shares, 4)
-                h["last_price"] = round(exec_price, 4)
-                h["name"] = name
-            else:
-                s["holdings"][ticker] = {
-                    "ticker": ticker,
-                    "name": name,
-                    "asset_type": classify_asset_type(ticker),
-                    "shares": shares,
-                    "avg_cost": round(total_out / shares, 4),
-                    "last_price": round(exec_price, 4),
-                    "first_buy_date": trade_date,
-                    "market_value_twd": gross,
-                    "unrealized_pnl_twd": float(-fee),
-                    "unrealized_pnl_pct": round((-fee / total_out) * 100.0, 2) if total_out > 0 else 0.0,
-                    "weight_pct": 0.0,
-                }
-            # 高股息現金再投入市值型 ETF 時，從待再投入餘額扣除
-            if ticker in MARKET_CAP_TICKERS and float(s.get("pending_high_div_cash_twd", 0.0)) > 0:
-                s["pending_high_div_cash_twd"] = round(
-                    max(0.0, float(s["pending_high_div_cash_twd"]) - total_out), 2
-                )
-        else:  # SELL
-            h = s["holdings"].get(ticker)
-            held_shares = int(h["shares"]) if h else 0
-            if shares > held_shares:
-                raise InsufficientSharesError(
-                    f"賣出 {ticker} {shares} 股超過目前庫存 {held_shares} 股"
-                )
-            net_in = round(gross - fee - tax, 2)
-            s["cash_twd"] = round(float(s["cash_twd"]) + net_in, 2)
-            net_cash_flow = net_in
-            realized = round(net_in - float(h["avg_cost"]) * shares, 2)
-            s["totals"]["realized_pnl_twd"] = round(float(s["totals"].get("realized_pnl_twd", 0.0)) + realized, 2)
-            rem = held_shares - shares
-            if rem == 0:
-                del s["holdings"][ticker]
-            else:
-                h["shares"] = rem
-                h["last_price"] = round(exec_price, 4)
-
-        s["totals"]["total_fees_paid_twd"] = int(s["totals"].get("total_fees_paid_twd", 0)) + fee
-        s["totals"]["total_tax_paid_twd"] = int(s["totals"].get("total_tax_paid_twd", 0)) + tax
-        executed_actions.append(act)
-
-        # 暫存單筆成交，等當日所有委託處理完再統一用 mark_to_market 回填期末 NAV
-        log_rows.append({
-            "date": trade_date,
-            "action": act,
-            "ticker": ticker,
-            "name": name,
-            "shares": shares,
-            "price": round(exec_price, 4),
-            "gross_amount": round(gross, 2),
-            "fee": fee,
-            "tax": tax,
-            "net_cash_flow": round(net_cash_flow, 2),
-            "cash_after": s["cash_twd"],
-            "decision_source": decision_source,
-            "reason": reason,
-        })
+        row = _execute_single_order(s, od, trade_date, prices_by_ticker, names, lev_set, decision_source, reason)
+        log_rows.append(row)
+        executed_actions.append(row["action"])
 
     # 若當日無任何實質買賣委託，記錄一筆 HOLD 日誌
     if not log_rows:
@@ -612,309 +587,7 @@ def read_trade_logs(log_path=DEFAULT_LOG_PATH):
         return [dict(r) for r in csv.DictReader(f)]
 
 
-# ---------------------------------------------------------------------------
-# 資料快照彙整 (SQLite 優先 + docs/data.json 雙軌補齊)
-# ---------------------------------------------------------------------------
-def _safe_query(conn, sql, params=()):
-    try:
-        return [dict(r) for r in conn.execute(sql, params)]
-    except sqlite3.OperationalError:
-        return []
-
-
-def collect_market_snapshot(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH):
-    """
-    從 SQLite 收集最新大盤指數、三大法人、追蹤標的收盤價、ETF 評分、除息紀錄與總經指標；
-    若本機 SQLite 缺少部分即時表或日期落後 docs/data.json，自動以 docs/data.json 補齊。
-    """
-    own_conn = conn is None
-    if own_conn:
-        conn = get_connection()
-
-    prices = {}
-    names = {}
-    leveraged_codes = set()
-    dividends = []
-    tracked_assets = {}
-    dates_seen = []
-
-    try:
-        # 1) SQLite ETF 主檔 + 即時指標 + 雙軌評分
-        etf_rows = _safe_query(
-            conn,
-            """
-            SELECT m.etf_code, m.etf_name, m.is_leveraged_or_inverse, m.asset_class,
-                   d.trade_date, d.close_price, d.change_pct, d.dividend_yield_pct, d.return_1y_total_pct,
-                   s.total_score_a_long_term, s.conclusion_a_long_term,
-                   s.total_score_b_short_mid, s.conclusion_b_short_mid
-            FROM etf_master m
-            LEFT JOIN etf_daily_metrics d ON m.etf_code = d.etf_code
-            LEFT JOIN etf_dual_scores s ON m.etf_code = s.etf_code
-            WHERE m.listing_market = 'TW'
-            """,
-        )
-        for r in etf_rows:
-            code = r["etf_code"]
-            names[code] = r["etf_name"]
-            if r.get("is_leveraged_or_inverse"):
-                leveraged_codes.add(code)
-            dt = to_iso_date(r.get("trade_date"))
-            if r.get("close_price") and float(r["close_price"]) > 0:
-                prices[code] = float(r["close_price"])
-            if dt:
-                dates_seen.append(dt)
-            tracked_assets[code] = {
-                "ticker": code,
-                "name": r["etf_name"],
-                "asset_type": "ETF",
-                "trade_date": dt,
-                "close_price": r.get("close_price"),
-                "change_pct": r.get("change_pct"),
-                "dividend_yield_pct": r.get("dividend_yield_pct"),
-                "return_1y_total_pct": r.get("return_1y_total_pct"),
-                "score_a": r.get("total_score_a_long_term"),
-                "conclusion_a": r.get("conclusion_a_long_term"),
-                "score_b": r.get("total_score_b_short_mid"),
-                "conclusion_b": r.get("conclusion_b_short_mid"),
-            }
-
-        # 若有較新的 etf_price_history，覆蓋收盤價與日期
-        hist_rows = _safe_query(
-            conn,
-            """
-            SELECT p.etf_code, p.trade_date, p.close_price
-            FROM etf_price_history p
-            INNER JOIN (
-                SELECT etf_code, MAX(trade_date) AS max_d FROM etf_price_history GROUP BY etf_code
-            ) m ON p.etf_code = m.etf_code AND p.trade_date = m.max_d
-            """,
-        )
-        for r in hist_rows:
-            code = r["etf_code"]
-            dt = to_iso_date(r.get("trade_date"))
-            if dt and r.get("close_price") and float(r["close_price"]) > 0:
-                prev_dt = (tracked_assets.get(code) or {}).get("trade_date") or ""
-                if dt >= prev_dt:
-                    prices[code] = float(r["close_price"])
-                    dates_seen.append(dt)
-                    if code in tracked_assets:
-                        tracked_assets[code]["close_price"] = float(r["close_price"])
-                        tracked_assets[code]["trade_date"] = dt
-
-        # 2) 個股收盤價與基本面 (例如 2330)
-        quote_rows = _safe_query(
-            conn,
-            """
-            SELECT q.company_code, q.trade_date, q.close_price, q.change_pct
-            FROM live_stock_quotes q
-            INNER JOIN (
-                SELECT company_code, MAX(trade_date) AS max_d FROM live_stock_quotes GROUP BY company_code
-            ) m ON q.company_code = m.company_code AND q.trade_date = m.max_d
-            WHERE q.company_code IN ('2330', '2454', '2317', '2308')
-            """,
-        )
-        for r in quote_rows:
-            code = r["company_code"]
-            dt = to_iso_date(r.get("trade_date"))
-            if r.get("close_price") and float(r["close_price"]) > 0:
-                prices[code] = float(r["close_price"])
-            if dt:
-                dates_seen.append(dt)
-            tracked_assets.setdefault(code, {"ticker": code, "name": code, "asset_type": "STOCK"}).update({
-                "trade_date": dt,
-                "close_price": r.get("close_price"),
-                "change_pct": r.get("change_pct"),
-            })
-
-        fund_rows = _safe_query(
-            conn,
-            """
-            SELECT company_code, company_name, rev_yoy_pct, cum_rev_yoy_pct, pe_ratio, pb_ratio,
-                   dividend_yield, foreign_net_shares, itc_net_shares, total_3insti_net_shares, insti_trade_date
-            FROM live_company_fundamentals
-            WHERE company_code IN ('2330', '2454', '2317', '2308')
-            ORDER BY data_ym DESC
-            """,
-        )
-        seen_fund = set()
-        for r in fund_rows:
-            code = r["company_code"]
-            if code in seen_fund:
-                continue
-            seen_fund.add(code)
-            names[code] = r["company_name"]
-            tracked_assets.setdefault(code, {"ticker": code, "asset_type": "STOCK"}).update({
-                "name": r["company_name"],
-                "rev_yoy_pct": r.get("rev_yoy_pct"),
-                "cum_rev_yoy_pct": r.get("cum_rev_yoy_pct"),
-                "pe_ratio": r.get("pe_ratio"),
-                "pb_ratio": r.get("pb_ratio"),
-                "dividend_yield_pct": r.get("dividend_yield"),
-                "foreign_net_shares": r.get("foreign_net_shares"),
-                "itc_net_shares": r.get("itc_net_shares"),
-                "insti_trade_date": to_iso_date(r.get("insti_trade_date")),
-            })
-
-        # 3) 除息紀錄
-        for r in _safe_query(conn, "SELECT etf_code, ex_date, cash_per_unit FROM etf_dividends ORDER BY ex_date"):
-            ex_iso = to_iso_date(r.get("ex_date"))
-            if ex_iso and r.get("cash_per_unit"):
-                dividends.append((r["etf_code"], ex_iso, float(r["cash_per_unit"])))
-
-        # 4) 大盤指數與三大法人
-        idx_rows = _safe_query(
-            conn,
-            "SELECT index_name, trade_date, close_index, change_pct FROM live_market_indices WHERE index_name IN ('發行量加權股價指數', '發行量加權股價報酬指數')",
-        )
-        market_index = {}
-        for r in idx_rows:
-            dt = to_iso_date(r.get("trade_date"))
-            nm = r["index_name"]
-            if dt and (nm not in market_index or dt >= (market_index[nm].get("trade_date") or "")):
-                market_index[nm] = {"trade_date": dt, "close_index": r.get("close_index"), "change_pct": r.get("change_pct")}
-                dates_seen.append(dt)
-
-        flow_rows = _safe_query(
-            conn,
-            """
-            SELECT period_label, foreign_net_billion, itc_net_billion, dealer_prop_billion,
-                   dealer_hedge_billion, total_3insti_billion, foreign_futures_oi_contracts, margin_balance_billion
-            FROM institutional_flows
-            WHERE period_type = 'DAILY'
-            ORDER BY period_label DESC LIMIT 5
-            """,
-        )
-
-        macro_rows = _safe_query(
-            conn,
-            """
-            SELECT m.metric_code, d.metric_name, m.period_covered, m.cleaned_value, m.yoy_pct, d.unit
-            FROM macro_observations m
-            JOIN data_dictionary d ON m.metric_code = d.metric_code
-            WHERE m.metric_code IN ('US_10Y_YIELD', 'US_FED_RATE', 'INTL_VIX', 'INTL_SOX_INDEX', 'TW_USD_TWD', 'TW_NDC_SCORE', 'TW_TAIEX_INDEX')
-            ORDER BY m.period_covered DESC
-            """,
-        )
-        macro_map = {}
-        for r in macro_rows:
-            mc = r["metric_code"]
-            if mc not in macro_map:
-                macro_map[mc] = {
-                    "metric_code": mc,
-                    "name": r["metric_name"],
-                    "period": r["period_covered"],
-                    "value": r["cleaned_value"],
-                    "yoy_pct": r["yoy_pct"],
-                    "unit": r["unit"],
-                }
-    finally:
-        if own_conn:
-            conn.close()
-
-    # 5) docs/data.json 雙軌補齊（當本機 DB 較舊或缺即時表時）
-    if data_json_path and os.path.exists(data_json_path):
-        try:
-            with open(data_json_path, "r", encoding="utf-8") as f:
-                dj = json.load(f)
-            for e in (dj.get("etf_center") or {}).get("etfs") or []:
-                if e.get("listing_market") != "TW":
-                    continue
-                code = e["etf_code"]
-                names.setdefault(code, e.get("etf_name", code))
-                if e.get("is_leveraged_or_inverse"):
-                    leveraged_codes.add(code)
-                live = e.get("live") or {}
-                dt = to_iso_date(live.get("last_date") or e.get("trade_date"))
-                px = live.get("last_close") or e.get("close_price")
-                cur_dt = (tracked_assets.get(code) or {}).get("trade_date") or ""
-                if dt and px and float(px) > 0 and (code not in prices or dt > cur_dt):
-                    prices[code] = float(px)
-                    dates_seen.append(dt)
-                    tracked_assets.setdefault(code, {"ticker": code, "asset_type": "ETF"}).update({
-                        "name": e.get("etf_name", code),
-                        "trade_date": dt,
-                        "close_price": float(px),
-                        "change_pct": live.get("change_pct") if live.get("change_pct") is not None else e.get("change_pct"),
-                        "dividend_yield_pct": live.get("dividend_yield_pct") if live.get("dividend_yield_pct") is not None else e.get("dividend_yield_pct"),
-                        "return_1y_total_pct": live.get("ret_1y_total") if live.get("ret_1y_total") is not None else e.get("return_1y_total_pct"),
-                        "score_a": e.get("total_score_a_long_term"),
-                        "conclusion_a": e.get("conclusion_a_long_term"),
-                        "score_b": e.get("total_score_b_short_mid"),
-                        "conclusion_b": e.get("conclusion_b_short_mid"),
-                    })
-            for c in dj.get("live_top_companies") or []:
-                code = c.get("company_code")
-                if code in ("2330", "2454", "2317", "2308"):
-                    names.setdefault(code, c.get("company_name", code))
-                    inst_dt = to_iso_date(c.get("insti_trade_date"))
-                    cur_inst_dt = (tracked_assets.get(code) or {}).get("insti_trade_date") or ""
-                    if inst_dt and inst_dt > cur_inst_dt:
-                        tracked_assets.setdefault(code, {"ticker": code, "asset_type": "STOCK"}).update({
-                            "name": c.get("company_name", code),
-                            "rev_yoy_pct": c.get("rev_yoy_pct"),
-                            "cum_rev_yoy_pct": c.get("cum_rev_yoy_pct"),
-                            "pe_ratio": c.get("pe_ratio"),
-                            "pb_ratio": c.get("pb_ratio"),
-                            "dividend_yield_pct": c.get("dividend_yield"),
-                            "foreign_net_shares": c.get("foreign_net_shares"),
-                            "itc_net_shares": c.get("itc_net_shares"),
-                            "insti_trade_date": inst_dt,
-                        })
-            for r in dj.get("live_indices") or []:
-                nm = r.get("index_name")
-                if nm in ("發行量加權股價指數", "發行量加權股價報酬指數"):
-                    dt = to_iso_date(r.get("trade_date"))
-                    if dt and (nm not in market_index or dt > (market_index[nm].get("trade_date") or "")):
-                        market_index[nm] = {"trade_date": dt, "close_index": r.get("close_index"), "change_pct": r.get("change_pct")}
-                        dates_seen.append(dt)
-            dj_flows = [r for r in (dj.get("institutional_flows") or []) if r.get("period_type") == "DAILY"]
-            if dj_flows:
-                dj_latest = max(dj_flows, key=lambda r: r.get("period_label") or "")
-                db_latest = flow_rows[0]["period_label"] if flow_rows else ""
-                if (dj_latest.get("period_label") or "") > db_latest:
-                    flow_rows = sorted(dj_flows, key=lambda r: r.get("period_label") or "", reverse=True)[:5]
-            for m in dj.get("macro_latest") or []:
-                mc = m.get("metric_code")
-                if mc in ("US_10Y_YIELD", "US_FED_RATE", "INTL_VIX", "INTL_SOX_INDEX", "TW_USD_TWD", "TW_NDC_SCORE", "TW_TAIEX_INDEX"):
-                    per = str(m.get("period_covered") or "")
-                    if mc not in macro_map or per > str(macro_map[mc].get("period") or ""):
-                        macro_map[mc] = {
-                            "metric_code": mc,
-                            "name": m.get("metric_name"),
-                            "period": per,
-                            "value": m.get("cleaned_value"),
-                            "yoy_pct": m.get("yoy_pct"),
-                            "unit": m.get("unit"),
-                        }
-        except Exception:  # noqa: BLE001 — fallback 失敗不影響主流程
-            pass
-
-    as_of_date = max(dates_seen) if dates_seen else now_tw().date().isoformat()
-    core_list = [tracked_assets[c] for c in CORE_UNIVERSE if c in tracked_assets]
-    return {
-        "as_of_date": as_of_date,
-        "prices": prices,
-        "names": names,
-        "leveraged_codes": sorted(leveraged_codes),
-        "dividends": dividends,
-        "market_index": market_index,
-        "institutional_flows_5d": [
-            {
-                "date": r.get("period_label"),
-                "foreign_billion": r.get("foreign_net_billion"),
-                "itc_billion": r.get("itc_net_billion"),
-                "dealer_billion": round(float(r.get("dealer_prop_billion") or 0) + float(r.get("dealer_hedge_billion") or 0), 2),
-                "total_billion": r.get("total_3insti_billion"),
-                "futures_oi": r.get("foreign_futures_oi_contracts"),
-                "margin_billion": r.get("margin_balance_billion"),
-            }
-            for r in flow_rows
-        ],
-        "tracked_assets": core_list,
-        "macro_highlights": list(macro_map.values()),
-    }
-
-
+# 資料快照與大盤走勢收集已移至 backend/paper_portfolio_data.py 並於上方 re-export
 def mark_to_market_from_db(
     conn=None,
     state_path=DEFAULT_STATE_PATH,
@@ -986,63 +659,6 @@ def format_briefing_markdown(state):
         f"- **目前持股明細**：{hold_txt}",
         f"- **後續觀察重點與風險提示**：留意美國費半（SOX）與美債殖利率變化、外資期現貨籌碼延續性，以及待再投入高股息現金（NT$ {state.get('pending_high_div_cash_twd', 0):,.0f}）於市值型 ETF 估值回落時之配置節奏。",
     ])
-
-
-def collect_taiex_series(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, limit=260):
-    """
-    彙整「發行量加權股價指數」每日收盤走勢，供模擬投組大盤買賣點圖表使用。
-    合併 SQLite (`index_price_history` + `live_market_indices`) 與 `docs/data.json`，
-    全部正規化為 ISO 日期 (`YYYY-MM-DD`) 並依日期遞增排序。
-    """
-    by_date = {}
-    own_conn = conn is None
-    if own_conn:
-        try:
-            conn = get_connection()
-        except Exception:  # noqa: BLE001
-            conn = None
-
-    if conn is not None:
-        try:
-            for table, col_date, col_val in (
-                ("index_price_history", "trade_date", "close_index"),
-                ("live_market_indices", "trade_date", "close_index"),
-            ):
-                rows = _safe_query(
-                    conn,
-                    f"SELECT {col_date} AS dt, {col_val} AS val FROM {table} WHERE index_name = '發行量加權股價指數'",
-                )
-                for r in rows:
-                    iso = to_iso_date(r.get("dt"))
-                    val = r.get("val")
-                    if iso and val is not None and float(val) > 0:
-                        by_date[iso] = round(float(val), 2)
-        finally:
-            if own_conn:
-                conn.close()
-
-    if data_json_path and os.path.exists(data_json_path):
-        try:
-            with open(data_json_path, "r", encoding="utf-8") as f:
-                dj = json.load(f)
-            for r in dj.get("live_indices") or []:
-                if r.get("index_name") == "發行量加權股價指數":
-                    iso = to_iso_date(r.get("trade_date"))
-                    val = r.get("close_index")
-                    if iso and val is not None and float(val) > 0 and iso not in by_date:
-                        by_date[iso] = round(float(val), 2)
-            for pt in (dj.get("paper_portfolio") or {}).get("taiex_series") or []:
-                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                    iso = to_iso_date(pt[0])
-                    if iso and pt[1] and float(pt[1]) > 0 and iso not in by_date:
-                        by_date[iso] = round(float(pt[1]), 2)
-        except Exception:  # noqa: BLE001
-            pass
-
-    ordered = sorted(by_date.items())
-    if limit and len(ordered) > limit:
-        ordered = ordered[-limit:]
-    return [[d, v] for d, v in ordered]
 
 
 def load_paper_portfolio_payload(state_path=None, log_path=None, data_json_path=DEFAULT_DATA_JSON_PATH):

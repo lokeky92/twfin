@@ -121,18 +121,20 @@ async function triggerNewMultiAgentSession() {
       saveMultiAgentLocalOverrides();
       renderArgonMultiAgentCenter();
       switchMultiAgentTab('DEBATE');
-      alert('已完成新一輪 6 位 Agent 獨立研究與兩輪交叉辯論！請至「② 研究討論室」與「③ 改善提案中心」檢視。');
+      const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
+      _notify('已完成新一輪 6 位 Agent 獨立研究與兩輪交叉辯論！請至「② 研究討論室」與「③ 改善提案中心」檢視。', 'success');
       return;
     }
     throw new Error('Unexpected payload');
   } catch (e) {
+    const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
     if (!runCloudClientMultiAgentSession(topic)) {
-      alert(`ℹ️ 目前顯示的是後端在每次同步時以即時資料產生的稽核（${STATE.multi_agent_center.session_id}）。此環境沒有後端 API，無法在瀏覽器內重新稽核；下一次排程同步 (台灣時間每個交易日約 16:30 與 20:00) 會自動產生新的稽核。`);
+      _notify(`ℹ️ 目前顯示的是後端在每次同步時以即時資料產生的稽核（${STATE.multi_agent_center.session_id}）。此環境沒有後端 API，無法在瀏覽器內重新稽核；下一次排程同步 (台灣時間每個交易日約 16:30 與 20:00) 會自動產生新的稽核。`, 'info');
       return;
     }
     renderArgonMultiAgentCenter();
     switchMultiAgentTab('DEBATE');
-    alert(`✅ 已於雲端互動模式完成新一輪 6 位 Agent 即時研究（${STATE.multi_agent_center.session_id}）！研究結果已自動保存並切換至「② 研究討論室」。`);
+    _notify(`✅ 已於雲端互動模式完成新一輪 6 位 Agent 即時研究（${STATE.multi_agent_center.session_id}）！研究結果已自動保存並切換至「② 研究討論室」。`, 'success');
   }
 }
 
@@ -160,12 +162,13 @@ async function submitProposalDecision(proposalId, decision) {
     'RE_RESEARCH': '使用者要求團隊針對反方意見重新研究'
   };
   const actionLabel = decision === 'APPROVE' ? '已批准' : (decision === 'REJECT' ? '已拒絕' : '已要求重新研究');
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : (typeof alert === 'function' && alert(m)));
   try {
     const res = await apiPost('/api/multi_agent/proposal_decision', { proposal_id: proposalId, decision, note: noteMap[decision] || decision });
     if (res.status === 400) {
       // 伺服器明確拒絕 (例如已實作的提案不可再變更)：顯示原因，不可當成「離線」而在本機硬改狀態
       const err = await res.json().catch(() => ({}));
-      alert('❌ ' + (err.message || '此操作在提案目前的狀態下不被允許。'));
+      _notify('❌ ' + (err.message || '此操作在提案目前的狀態下不被允許。'), 'error');
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -176,7 +179,7 @@ async function submitProposalDecision(proposalId, decision) {
       renderArgonMultiAgentCenter();
       const skipped = data.proposal && data.proposal.skipped;
       if (skipped && skipped.length) {
-        alert(`ℹ️ ${actionLabel}完成：已套用 ${(data.proposal.applied || []).length} 筆，略過 ${skipped.length} 筆（目前狀態不允許此操作，例如已實作的提案）。`);
+        _notify(`ℹ️ ${actionLabel}完成：已套用 ${(data.proposal.applied || []).length} 筆，略過 ${skipped.length} 筆（目前狀態不允許此操作，例如已實作的提案）。`, 'warn');
       }
       return;
     }
@@ -195,14 +198,14 @@ async function submitProposalDecision(proposalId, decision) {
         touched++;
       });
       if (!touched) {
-        alert('❌ 此操作在提案目前的狀態下不被允許（例如已實作的提案不可再批准、拒絕或退回）。');
+        _notify('❌ 此操作在提案目前的狀態下不被允許（例如已實作的提案不可再批准、拒絕或退回）。', 'error');
         return;
       }
       const nowStr = new Date().toLocaleTimeString('zh-TW', { hour12: false });
       ma.last_decision_banner = `${actionLabel} ${proposalId === 'ALL' ? '全部提案' : proposalId}（${nowStr} 已儲存）`;
       saveMultiAgentLocalOverrides();
       renderArgonMultiAgentCenter();
-      alert(`✅ ${actionLabel}${proposalId === 'ALL' ? `（套用 ${touched} 筆${skipped ? `，略過 ${skipped} 筆不允許的` : ''}）` : ' ' + proposalId}！狀態已更新並儲存（重新整理頁面也不會遺失）。`);
+      _notify(`✅ ${actionLabel}${proposalId === 'ALL' ? `（套用 ${touched} 筆${skipped ? `，略過 ${skipped} 筆不允許的` : ''}）` : ' ' + proposalId}！狀態已更新並儲存（重新整理頁面也不會遺失）。`, 'success');
     }
   }
 }

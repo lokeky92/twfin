@@ -25,6 +25,8 @@
 import json
 import statistics
 
+from common import safe_float as _num
+
 SCORE_FLOOR = 15.0
 SCORE_SPAN = 80.0                 # 百分位 0 → 15 分、1 → 95 分
 MIN_COMPANIES = 3                 # 產業旗下至少要有這麼多家公司才評分
@@ -72,14 +74,6 @@ def pct_rank(values):
 
 def to_score(p):
     return None if p is None else round(SCORE_FLOOR + SCORE_SPAN * p, 1)
-
-
-def _num(x):
-    try:
-        v = float(x)
-        return None if v != v else v
-    except (TypeError, ValueError):
-        return None
 
 
 def _median(xs):

@@ -371,6 +371,24 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn(["2026-12-09", 37900.5], payload["taiex_series"])
         self.assertIn(["2026-12-10", 38880.12], payload["taiex_series"])
 
+    def test_common_numeric_helpers_and_data_module(self):
+        import common
+        import paper_portfolio_data as ppd
+
+        self.assertEqual(common.safe_float("1,234.5"), 1234.5)
+        self.assertIsNone(common.safe_float("N/A"))
+        self.assertEqual(common.safe_float(None, 0.0), 0.0)
+        self.assertEqual(common.fmt_signed(3.26, nd=1, unit="%"), "+3.3%")
+        self.assertEqual(common.fmt_signed(-1.5, nd=2), "-1.50")
+        self.assertEqual(common.fmt_signed(None), "N/A")
+
+        self.assertIs(pp.collect_market_snapshot, ppd.collect_market_snapshot)
+        self.assertIs(pp.collect_taiex_series, ppd.collect_taiex_series)
+
+        snap = ppd.collect_market_snapshot(conn=None, data_json_path=self.data_json_path)
+        self.assertIn("prices", snap)
+        self.assertIn("tracked_assets", snap)
+
 
 if __name__ == "__main__":
     unittest.main()
