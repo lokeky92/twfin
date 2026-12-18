@@ -1494,11 +1494,17 @@ vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(path.join(dir, '03-navigation.js'), 'utf8'), ctx);
 vm.runInContext(`STATE = {
   generated_at: '2026-12-19 00:15:00 <xss>',
-  live_indices: [{ index_name: '發行量加權股價指數', close_index: 23150.5, change_pct: 1.25 }],
-  etf_center: { etfs: [{ etf_code: '0050', live: { last_close: 196.4, change_pct: -0.51 } }] },
-  institutional_flows: [{ period_type: 'DAILY', total_3insti_billion: 184.2 }],
-  macro_latest: [{ metric_code: 'US_10Y_YIELD', cleaned_value: 4.35 }],
-  paper_portfolio: { state: { totals: { total_nav_twd: 1025000, cum_return_pct: 2.5 } } }
+  live_indices: [
+    { index_name: '發行量加權股價指數', trade_date: '1151120', close_index: 36033.29, change_pct: -6.23 },
+    { index_name: '發行量加權股價指數', trade_date: '1151218', close_index: 38437.38, change_pct: 0.44 }
+  ],
+  etf_center: { etfs: [{ etf_code: '0050', live: { last_date: '2026-12-18', last_close: 90.0, change_pct: 0.06 } }] },
+  institutional_flows: [
+    { period_type: 'DAILY', period_label: '2026-12-18 (TWSE BFI82U)', release_date: '2026-12-18', total_3insti_billion: 214.7 },
+    { period_type: 'DAILY', period_label: '2026-11-19', total_3insti_billion: -256.9 }
+  ],
+  macro_latest: [{ metric_code: 'US_10Y_YIELD', period_covered: '2026-12-16', cleaned_value: 4.9 }],
+  paper_portfolio: { state: { totals: { total_nav_twd: 995942, cum_return_pct: -0.41 } } }
 };`, ctx);
 ctx.renderMarketTickerStrip();
 ctx.switchAnalysisSubTab('RANKINGS');
@@ -1514,12 +1520,15 @@ console.log(JSON.stringify({
         r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
-        self.assertIn("23,150.5", out["tickerHtml"])
+        self.assertIn("38,437.38", out["tickerHtml"])
+        self.assertIn("+0.44%", out["tickerHtml"])
+        self.assertNotIn("36,033.29", out["tickerHtml"])
         self.assertIn("0050", out["tickerHtml"])
-        self.assertIn("196.40", out["tickerHtml"])
-        self.assertIn("+184.2", out["tickerHtml"])
-        self.assertIn("4.35%", out["tickerHtml"])
-        self.assertIn("1,025,000", out["tickerHtml"])
+        self.assertIn("90.00", out["tickerHtml"])
+        self.assertIn("+214.7", out["tickerHtml"])
+        self.assertNotIn("-256.9", out["tickerHtml"])
+        self.assertIn("4.90%", out["tickerHtml"])
+        self.assertIn("995,942", out["tickerHtml"])
         self.assertNotIn("<xss>", out["tickerHtml"])
         self.assertFalse(out["anPools"])
         self.assertTrue(out["anRankings"])
