@@ -389,6 +389,33 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn("prices", snap)
         self.assertIn("tracked_assets", snap)
 
+    def test_compute_risk_and_guardrails(self):
+        state = {
+            "initial_capital_twd": 1_000_000.0,
+            "cash_twd": 50_000.0,
+            "pending_high_div_cash_twd": 12_500.0,
+            "totals": {"total_nav_twd": 1_020_000.0},
+            "holdings": {
+                "0050": {"ticker": "0050", "weight_pct": 60.0},
+                "2330": {"ticker": "2330", "weight_pct": 35.1},
+            },
+        }
+        curve = {
+            "portfolio_nav": [1_000_000, 1_020_000, 990_000, 980_000, 1_010_000, 1_025_000, 1_030_000],
+            "benchmark_0050_nav": [1_000_000, 1_030_000, 960_000, 950_000, 990_000, 1_005_000, 1_010_000],
+        }
+        rm = pp.compute_risk_and_guardrails(state, curve)
+        self.assertEqual(rm["sample_days"], 7)
+        self.assertLess(rm["portfolio_mdd_pct"], 0)
+        self.assertAlmostEqual(rm["portfolio_mdd_pct"], round((980_000 / 1_020_000 - 1) * 100, 2), places=2)
+        self.assertIsNotNone(rm["portfolio_vol_pct"])
+        self.assertIsNotNone(rm["portfolio_sharpe"])
+        self.assertEqual(rm["max_weight_ticker"], "0050")
+        codes = {a["code"] for a in rm["rebalance_alerts"]}
+        self.assertIn("HIGH_CONCENTRATION", codes)
+        self.assertIn("PENDING_DIVIDEND_REINVEST", codes)
+        self.assertIn("LOW_CASH_BUFFER", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

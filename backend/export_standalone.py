@@ -89,6 +89,16 @@ def _write(path, text):
         f.write(text)
 
 
+def sync_pwa_assets():
+    """將 PWA manifest 與圖示同步複製到 docs/，供靜態部署與 Cloudflare Worker 使用。"""
+    import shutil
+    for fname in ("manifest.webmanifest", "icon.svg"):
+        src = os.path.join(FRONTEND_DIR, fname)
+        if os.path.isfile(src):
+            os.makedirs(DOCS_DIR, exist_ok=True)
+            shutil.copy2(src, os.path.join(DOCS_DIR, fname))
+
+
 def export_standalone():
     """寫出拆分版：docs/index.html (程式) 與 docs/data.json (資料)。"""
     payload = get_dashboard_payload(use_cache=False)
@@ -96,6 +106,7 @@ def export_standalone():
     _write(DOCS_INDEX_HTML, shell)
     _write(DOCS_DATA_JSON, data)
     _write(os.path.join(DOCS_DIR, ".nojekyll"), "")
+    sync_pwa_assets()
     print(f"Exported app shell ({len(shell.encode('utf-8')) / 1024:.0f} KB) to: {DOCS_INDEX_HTML}")
     print(f"Exported data snapshot ({len(data.encode('utf-8')) / 1024:.0f} KB) to: {DOCS_DATA_JSON}")
 

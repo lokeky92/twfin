@@ -413,9 +413,10 @@ function retryLoadDashboard() {
 
 // 拆分部署：index.html 只有程式，資料快照放在同目錄的 data.json (單檔離線版則內嵌在頁面內)。
 // 以 no-cache 向伺服器驗證：資料沒變時回 304 不必重新下載，有更新時一定拿到最新版。
-async function fetchSnapshotFile() {
+async function fetchSnapshotFile(bustCache = false) {
   try {
-    const res = await fetch('data.json', { cache: 'no-cache' });
+    const url = bustCache ? `data.json?_t=${Date.now()}` : 'data.json';
+    const res = await fetch(url, { cache: bustCache ? 'no-store' : 'no-cache' });
     if (!res.ok) return null;
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('html')) return null;      // 靜態託管常把不存在的路徑導回 HTML

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="26" fill="#090b10"/>
+  <rect x="4" y="4" width="120" height="120" rx="22" fill="none" stroke="#1e2433" stroke-width="3"/>
+  <path d="M22 86 L46 66 L64 74 L88 42 L106 50" fill="none" stroke="#10b981" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="106" cy="50" r="5" fill="#38bdf8"/>
+  <text x="22" y="46" font-family="Inter, Arial, sans-serif" font-weight="800" font-size="28" fill="#f1f5f9">TW</text>
+  <text x="71" y="46" font-family="Inter, Arial, sans-serif" font-weight="700" font-size="16" fill="#38bdf8">FIN</text>
+</svg>

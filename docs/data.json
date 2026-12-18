@@ -34276,6 +34276,18 @@
     "2026-12-18",
     38437.38
    ]
-  ]
+  ],
+  "risk_metrics": {
+   "sample_days": 1,
+   "portfolio_mdd_pct": null,
+   "benchmark_0050_mdd_pct": null,
+   "portfolio_vol_pct": null,
+   "portfolio_sharpe": null,
+   "benchmark_0050_sharpe": null,
+   "max_weight_pct": 18.07,
+   "max_weight_ticker": "0050",
+   "cash_weight_pct": 70.06,
+   "rebalance_alerts": []
+  }
  }
 }

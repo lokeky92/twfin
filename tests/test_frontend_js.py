@@ -1535,6 +1535,82 @@ console.log(JSON.stringify({
         self.assertFalse(out["etfList"])
         self.assertTrue(out["etfAi"])
 
+    def test_command_palette_search_and_execute(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const els = {};
+const mk = (id) => {
+  const cls = new Set();
+  return {
+    id, style: {}, textContent: '', innerHTML: '', value: '',
+    classList: {
+      add(c) { cls.add(c); },
+      remove(c) { cls.delete(c); },
+      contains(c) { return cls.has(c); }
+    },
+    isOpen() { return cls.has('open'); },
+    scrollIntoView() {}
+  };
+};
+['cmdPaletteBackdrop', 'cmdPaletteModal', 'cmdPaletteInput', 'cmdPaletteResults', 'liveCompanySearch'].forEach(id => { els[id] = mk(id); });
+let jumpedMode = null, jumpedEtf = null, jumpedPro = null, renderedLive = false;
+const ctx = {
+  console,
+  document: { getElementById: (id) => els[id] || null },
+  setTimeout, clearTimeout,
+  setAppMode: (m) => { jumpedMode = m; },
+  jumpToEtfCard: (c) => { jumpedEtf = c; },
+  jumpToProTab: (t) => { jumpedPro = t; },
+  renderLiveTopCompanies: () => { renderedLive = true; },
+};
+ctx.window = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '26-command-palette.js'), 'utf8'), ctx);
+vm.runInContext(`STATE = {
+  etf_center: { etfs: [{ etf_code: '0050', etf_name: '元大台灣50<script>', listing_market: 'TW', close_price: 90, total_score_a_long_term: 75, total_score_b_short_mid: 68, conclusion_a_long_term: '適合進一步研究', holdings: [] }] },
+  live_top_companies: [{ company_code: '2330', company_name: '台積電', market_type: 'TWSE', official_industry: '半導體業', rev_yoy_pct: 59.7, pe_ratio: 22.1 }],
+  industries: [{ industry_id: 'IND_SEMI', industry_name: '晶圓代工', major_category: '科技', total_weighted_score: 88, rotation_state: 'A', representative_companies: ['2330'] }]
+};`, ctx);
+
+ctx.openCommandPalette();
+const isOpenBefore = els.cmdPaletteModal.isOpen();
+ctx.onCommandSearchInput('0050');
+const etfResultHtml = els.cmdPaletteResults.innerHTML;
+ctx.executeCommandItem(0);
+const isOpenAfter = els.cmdPaletteModal.isOpen();
+
+ctx.openCommandPalette();
+ctx.onCommandSearchInput('2330');
+ctx.executeCommandItem(0);
+
+console.log(JSON.stringify({
+  isOpenBefore,
+  isOpenAfter,
+  etfResultHtml,
+  jumpedMode,
+  jumpedEtf,
+  jumpedPro,
+  renderedLive,
+  companySearchVal: els.liveCompanySearch.value,
+}));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertTrue(out["isOpenBefore"])
+        self.assertFalse(out["isOpenAfter"])
+        self.assertIn("0050", out["etfResultHtml"])
+        self.assertNotIn("<script>", out["etfResultHtml"])
+        self.assertEqual(out["jumpedMode"], "C")
+        self.assertEqual(out["jumpedEtf"], "0050")
+        self.assertEqual(out["jumpedPro"], "pro-companies")
+        self.assertTrue(out["renderedLive"])
+        self.assertEqual(out["companySearchVal"], "2330")
+
 
 if __name__ == "__main__":
     unittest.main()

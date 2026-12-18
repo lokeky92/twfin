@@ -37,7 +37,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       EVENT_SCHEDULE: ${{ github.event.schedule }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Decide whether this scheduled run is still needed
         id: gate
         run: python3 backend/sync_gate.py --min-gap-minutes 90
@@ -45,8 +45,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - name: Unit & API tests
@@ -63,13 +63,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           # 首次遷移時需要從 git 歷史還原資料庫 (見下一步)
           fetch-depth: 50
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -136,12 +136,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # 拆分部署：index.html (只有程式，改版才會變) 與 data.json (資料快照，每次排程更新)
-          # 同步納入模擬投組帳本檔案 (portfolio_state.json 與 trade_log.csv)
+          # 同步納入模擬投組帳本檔案 (portfolio_state.json 與 trade_log.csv) 與 PWA 靜態資源
           git add docs/index.html docs/data.json
+          [ -f docs/manifest.webmanifest ] && git add docs/manifest.webmanifest
+          [ -f docs/icon.svg ] && git add docs/icon.svg
           [ -f portfolio_state.json ] && git add portfolio_state.json
           [ -f trade_log.csv ] && git add trade_log.csv
           # 防護：pipeline 只應改動允許檔案。若意外改到其他已追蹤檔案，發出警告並還原，避免 git pull 失敗
-          others=$(git status --porcelain --untracked-files=no | grep -v -E ' (docs/(index\.html|data\.json)|portfolio_state\.json|trade_log\.csv)$' || true)
+          others=$(git status --porcelain --untracked-files=no | grep -v -E ' (docs/(index\.html|data\.json|manifest\.webmanifest|icon\.svg)|portfolio_state\.json|trade_log\.csv)$' || true)
           if [ -n "$others" ]; then
             echo "$others"
             echo "::warning title=Pipeline modified unexpected tracked files::$(echo "$others" | head -10 | tr '\n' ' ')"

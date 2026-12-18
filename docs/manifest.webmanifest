@@ -1,0 +1,17 @@
+{
+  "name": "台灣資金流向與模擬投組終端",
+  "short_name": "TWFin 終端",
+  "description": "台股資金流向、雙軌 ETF 決策與長天期模擬投資組合終端機",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#090b10",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

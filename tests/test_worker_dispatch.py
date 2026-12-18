@@ -347,5 +347,85 @@ class TestWorkerPortfolioRoutes(unittest.TestCase):
         self.assertEqual(self.o["okBody"]["status"], "accepted")
 
 
+@unittest.skipUnless(shutil.which("node"), "node 未安裝，略過 Worker 拆分與 PWA 測試")
+class TestWorkerSplitDataAndPwaRoutes(unittest.TestCase):
+    def test_split_data_json_etag_and_pwa_assets(self):
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location("build_worker_split", os.path.join(ROOT, "cloudflare", "build_worker.py"))
+        bw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bw)
+
+        tmp = Path(tempfile.mkdtemp(prefix="twfin_worker_split_"))
+        try:
+            bw.DOCS_HTML = tmp / "index.html"
+            bw.DOCS_DATA = tmp / "data.json"
+            bw.DOCS_MANIFEST = tmp / "manifest.webmanifest"
+            bw.DOCS_ICON = tmp / "icon.svg"
+            bw.DOCS_HTML.write_text("<html><!-- twfin-snapshot-slot --><script>app()</script></html>", encoding="utf-8")
+            bw.DOCS_DATA.write_text('{"generated_at": "2026-12-18", "ok": true}', encoding="utf-8")
+            bw.DOCS_MANIFEST.write_text('{"name":"TWFin"}', encoding="utf-8")
+            bw.DOCS_ICON.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+
+            src = bw.render_worker_source()
+            worker = tmp / "worker.mjs"
+            worker.write_text(src, encoding="utf-8")
+            driver = tmp / "driver.mjs"
+            driver.write_text(r"""
+import { timingSafeEqual } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+if (!globalThis.crypto.subtle.timingSafeEqual) {
+  globalThis.crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
+}
+const mod = await import(pathToFileURL(process.argv[2]).href);
+const env = { ACCESS_PASSCODE: 'p1', COOKIE_SECRET: 'c1' };
+
+const man = await mod.default.fetch(new Request('https://example.com/manifest.webmanifest'), env);
+const ico = await mod.default.fetch(new Request('https://example.com/icon.svg'), env);
+const unauth = await mod.default.fetch(new Request('https://example.com/data.json'), env);
+
+const loginRes = await mod.default.fetch(new Request('https://example.com/__auth', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ passcode: 'p1' }),
+}), env);
+const cookiePair = (loginRes.headers.get('Set-Cookie') || '').split(';')[0];
+
+const htmlRes = await mod.default.fetch(new Request('https://example.com/', { headers: { Cookie: cookiePair } }), env);
+const htmlText = await htmlRes.text();
+const dataRes = await mod.default.fetch(new Request('https://example.com/data.json', { headers: { Cookie: cookiePair } }), env);
+const etag = dataRes.headers.get('ETag');
+const dataJson = await dataRes.json();
+const notMod = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair, 'If-None-Match': etag },
+}), env);
+
+console.log(JSON.stringify({
+  manStatus: man.status,
+  manText: await man.text(),
+  icoStatus: ico.status,
+  unauthStatus: unauth.status,
+  htmlHasSlot: htmlText.includes('twfin-snapshot-slot'),
+  dataStatus: dataRes.status,
+  etag,
+  dataJson,
+  notModStatus: notMod.status,
+}));
+""", encoding="utf-8")
+            r = subprocess.run(["node", str(driver), str(worker)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+            self.assertEqual(out["manStatus"], 200)
+            self.assertIn("TWFin", out["manText"])
+            self.assertEqual(out["icoStatus"], 200)
+            self.assertEqual(out["unauthStatus"], 401)
+            self.assertTrue(out["htmlHasSlot"])
+            self.assertEqual(out["dataStatus"], 200)
+            self.assertTrue(out["etag"])
+            self.assertTrue(out["dataJson"]["ok"])
+            self.assertEqual(out["notModStatus"], 304)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

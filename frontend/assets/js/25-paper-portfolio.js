@@ -9,6 +9,58 @@ let PP_MARKET_CHART_SOURCE = 'TAIEX'; // 'TAIEX' | '0050'
 let PP_MARKET_CHART_RANGE = 'ALL';    // '1M' | '3M' | '1Y' | 'ALL'
 let PP_SELECTED_TRADE_DATE = null;
 let PP_ACTIVE_SUBTAB = 'OVERVIEW';   // 'OVERVIEW' | 'LEDGER' | 'ORDER'
+let PP_CLOUD_POLL_TIMER = null;
+
+function startCloudPortfolioSyncPoll(prevGen, prevUpdatedAt, prevLogsLen) {
+  if (PP_CLOUD_POLL_TIMER) {
+    clearTimeout(PP_CLOUD_POLL_TIMER);
+    PP_CLOUD_POLL_TIMER = null;
+  }
+  const maxAttempts = 15;
+  let attempt = 0;
+
+  const setPollStatus = (html) => {
+    const el = document.getElementById('ppFormStatus');
+    if (!el) return;
+    el.style.display = 'block';
+    el.style.background = 'rgba(16,185,129,0.14)';
+    el.style.border = '1px solid rgba(52,211,153,0.45)';
+    el.style.color = '#6ee7b7';
+    el.innerHTML = html;
+  };
+
+  const pollOnce = async () => {
+    attempt += 1;
+    try {
+      if (typeof fetchSnapshotFile === 'function') {
+        const fresh = await fetchSnapshotFile(true);
+        if (fresh && fresh.paper_portfolio && fresh.paper_portfolio.state) {
+          const nxtUpdated = String(fresh.paper_portfolio.state.updated_at || '');
+          const nxtLogsLen = Array.isArray(fresh.paper_portfolio.logs) ? fresh.paper_portfolio.logs.length : 0;
+          if (fresh.generated_at !== prevGen || nxtUpdated !== prevUpdatedAt || nxtLogsLen !== prevLogsLen) {
+            PP_CLOUD_POLL_TIMER = null;
+            STATE = fresh;
+            PP_ACTIVE_SUBTAB = 'OVERVIEW';
+            if (typeof renderAll === 'function') renderAll();
+            if (typeof setAppMode === 'function') setAppMode('PORT');
+            if (typeof notifyUser === 'function') notifyUser('✅ 雲端模擬帳本已部署完成並自動同步畫面！', 'success');
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+    if (attempt < maxAttempts) {
+      setPollStatus(`⏳ 已送出至 GitHub Actions，背景寫入與部署中（自動偵測進度 ${attempt}/${maxAttempts}）… `
+        + `<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="reloadPaperPortfolioPage()">🔄 立即重整</button>`);
+      PP_CLOUD_POLL_TIMER = setTimeout(pollOnce, 10000);
+    } else {
+      PP_CLOUD_POLL_TIMER = null;
+      setPollStatus('⌛ 雲端部署仍在進行中，請點擊右側按鈕手動重整確認最新帳本：'
+        + `<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="reloadPaperPortfolioPage()">🔄 重新整理頁面</button>`);
+    }
+  };
+  PP_CLOUD_POLL_TIMER = setTimeout(pollOnce, 10000);
+}
 
 function switchPpSubTab(tabKey) {
   PP_ACTIVE_SUBTAB = ['OVERVIEW', 'LEDGER', 'ORDER'].includes(tabKey) ? tabKey : 'OVERVIEW';
@@ -475,14 +527,19 @@ async function submitPaperPortfolioOrder() {
     });
     const data = await res.json();
     if (res.status === 202 || data.status === 'accepted') {
+      const prevGen = (STATE && STATE.generated_at) || '';
+      const prevPp = (STATE && STATE.paper_portfolio) || {};
+      const prevUpdatedAt = String((prevPp.state && prevPp.state.updated_at) || '');
+      const prevLogsLen = Array.isArray(prevPp.logs) ? prevPp.logs.length : 0;
       if (statusEl) {
         statusEl.style.display = 'block';
         statusEl.style.background = 'rgba(16,185,129,0.14)';
         statusEl.style.border = '1px solid rgba(52,211,153,0.45)';
         statusEl.style.color = '#6ee7b7';
-        statusEl.innerHTML = `${esc(data.message || '已送出至 GitHub Actions 記帳排程！')} `
-          + `<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="reloadPaperPortfolioPage()">🔄 重新整理頁面</button>`;
+        statusEl.innerHTML = `${esc(data.message || '已送出至 GitHub Actions 記帳排程！')} 系統將於 10 秒後開始自動偵測刷新。 `
+          + `<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="reloadPaperPortfolioPage()">🔄 立即重整</button>`;
       }
+      startCloudPortfolioSyncPoll(prevGen, prevUpdatedAt, prevLogsLen);
       return;
     }
     if (!res.ok || data.status !== 'ok') {
@@ -590,6 +647,16 @@ function renderPaperPortfolio() {
     ? `<pre class="pp-briefing-box" style="margin-top:10px;">${esc(st.last_briefing_md)}</pre>`
     : `<div class="pp-status-line" style="margin-top:10px;">尚未記錄盤後簡報，待第一次決策寫入後自動顯示於此。</div>`;
 
+  const rm = pp.risk_metrics || {};
+  const mddTxt = rm.portfolio_mdd_pct != null ? `${Number(rm.portfolio_mdd_pct).toFixed(2)}%` : '累積中';
+  const bmddTxt = rm.benchmark_0050_mdd_pct != null ? `${Number(rm.benchmark_0050_mdd_pct).toFixed(2)}%` : '—';
+  const sharpeTxt = rm.portfolio_sharpe != null ? Number(rm.portfolio_sharpe).toFixed(2) : `累積滿 5 日（${rm.sample_days || 0}/5）`;
+  const volTxt = rm.portfolio_vol_pct != null ? `${Number(rm.portfolio_vol_pct).toFixed(1)}%` : '—';
+  const maxWTxt = rm.max_weight_ticker ? `${esc(rm.max_weight_ticker)} (${Number(rm.max_weight_pct || 0).toFixed(1)}%)` : '空手 0%';
+  const alertsHtml = Array.isArray(rm.rebalance_alerts) && rm.rebalance_alerts.length
+    ? rm.rebalance_alerts.map(a => `<div class="pp-status-line" style="margin-top:8px; border-left:3px solid ${a.level === 'warn' ? '#f59e0b' : '#38bdf8'}; color:${a.level === 'warn' ? '#fcd34d' : '#bae6fd'};">${esc(a.message)}</div>`).join('')
+    : '<div class="pp-status-line" style="margin-top:8px; border-left:3px solid #10b981; color:#6ee7b7;">紀律護欄正常：單一持股低於 35% 上限，無急迫再平衡警示。</div>';
+
   box.innerHTML = `
     <div class="pp-banner">
       <div>
@@ -636,6 +703,34 @@ function renderPaperPortfolio() {
     </nav>
 
     <div id="ppSubPanel_OVERVIEW" class="subtab-panel ${PP_ACTIVE_SUBTAB === 'OVERVIEW' ? 'active' : ''}">
+      <div id="ppRiskCard" class="pp-panel">
+        <div class="pp-panel-head" style="margin-bottom:8px;">
+          <div>
+            <div class="pp-panel-title">風控指標與紀律護欄監控</div>
+            <div class="pp-panel-desc">比較模擬投組與 0050 最大回撤、夏普值，並即時檢查單一持股集中度與股息再投入水位</div>
+          </div>
+          <span class="badge badge-grade-B">已累積 ${Number(rm.sample_days || 0)} 個淨值日</span>
+        </div>
+        <div class="pp-kpi-grid" style="margin-bottom:6px;">
+          <div class="pp-kpi-card" style="background:var(--bg-inset);">
+            <div class="pp-kpi-label">最大回撤 (MDD) vs 0050</div>
+            <div class="pp-kpi-val" style="font-size:18px;">${mddTxt}</div>
+            <div class="pp-kpi-sub">0050 基準回撤：${bmddTxt}</div>
+          </div>
+          <div class="pp-kpi-card" style="background:var(--bg-inset);">
+            <div class="pp-kpi-label">年化夏普值 / 年化波動</div>
+            <div class="pp-kpi-val" style="font-size:18px;">${sharpeTxt}</div>
+            <div class="pp-kpi-sub">投組年化波動度：${volTxt}</div>
+          </div>
+          <div class="pp-kpi-card" style="background:var(--bg-inset);">
+            <div class="pp-kpi-label">最大單一持股集中度</div>
+            <div class="pp-kpi-val" style="font-size:18px;">${maxWTxt}</div>
+            <div class="pp-kpi-sub">警戒門檻：35.0% ｜ 現金比重 ${cashPct.toFixed(1)}%</div>
+          </div>
+        </div>
+        ${alertsHtml}
+      </div>
+
       <div id="ppMarketChartCard" class="pp-panel">
         <div class="pp-panel-head">
           <div>

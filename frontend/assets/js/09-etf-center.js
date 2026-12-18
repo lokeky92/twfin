@@ -360,13 +360,15 @@ function renderEtfDecisionCenter() {
     // 分數普遍較低)，混在同一個門檻下比較會讓美股全部「優先研究」、台股全部「高風險」，所以分來源各自呈現。
     const isLive = e => e.score_source === 'live';
     const nonLev = e => e.is_leveraged_or_inverse === 0;
-    const twAll = etfs.filter(isLive), usAll = etfs.filter(e => !isLive(e));
+    const twAll = etfs.filter(e => e.listing_market !== 'US' && isLive(e));
+    const usAll = etfs.filter(e => e.listing_market === 'US');
+    const usIsLive = usAll.some(isLive);
     const twNon = twAll.filter(nonLev), usNon = usAll.filter(nonLev);
     const byA = (a, b) => (b.total_score_a_long_term || 0) - (a.total_score_a_long_term || 0);
     const byB = (a, b) => (b.total_score_b_short_mid || 0) - (a.total_score_b_short_mid || 0);
 
     const twTopA = [...twNon].sort(byA).slice(0, 4);
-    const usCoreLong = usNon.filter(e => e.total_score_a_long_term >= 84);
+    const usCoreLong = usIsLive ? [...usNon].sort(byA).slice(0, 4) : usNon.filter(e => e.total_score_a_long_term >= 84);
     const twTopB = [...twNon].sort(byB).slice(0, 4);
     const twFav = twNon.filter(e => e.conclusion_b_short_mid === '條件相對有利');
     const usFav = usNon.filter(e => e.conclusion_b_short_mid === '條件相對有利' && e.total_score_a_long_term >= 78);
@@ -383,10 +385,12 @@ function renderEtfDecisionCenter() {
         <div style="font-size:13px; font-weight:700; color:#94a3b8; margin-bottom:4px;">${label}</div>
         ${list.length ? list.map(e => makePill(e, col)).join('') : '<span style="font-size:13px; color:var(--text-secondary);">目前沒有符合條件的 ETF</span>'}
       </div>`;
-    const TW = '🇹🇼 台股（即時公式評分）', US = '🇺🇸 美股（手寫評分，不會更新）';
+    const TW = '🇹🇼 台股（即時公式評分）', US = usIsLive ? '🇺🇸 美股（即時公式評分）' : '🇺🇸 美股（手寫評分，不會更新）';
 
     setSourceNote('etfSec2DecisionSummary', 'etfSec2Note',
-      'ℹ️ 台股 ETF 的分數由官方逐日行情用公式即時計算，美股 ETF 是手寫評分；兩者的尺度與方法不同（台股公式的「大盤環境」子分數目前偏保守，整體分數較低），所以下方分開呈現，不用同一個門檻互相比較。');
+      usIsLive
+        ? 'ℹ️ 台股與美股 ETF 皆已改由逐日收盤行情與含稅費用模型即時計算；因兩市場風險架構與流動性尺度不同，仍分開呈現便於各自橫向比較。'
+        : 'ℹ️ 台股 ETF 的分數由官方逐日行情用公式即時計算，美股 ETF 是手寫評分；兩者的尺度與方法不同（台股公式的「大盤環境」子分數目前偏保守，整體分數較低），所以下方分開呈現，不用同一個門檻互相比較。');
 
     sec2.innerHTML = `
       <div class="etf-clean-card" style="border-left:5px solid #10b981;">

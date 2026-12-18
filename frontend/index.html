@@ -3,7 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#090b10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TWFin 終端" />
   <title>台灣資金流向互動式視覺研究中心｜Taiwan Capital Flow Visual Command Center</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -34,6 +41,7 @@
     </div>
 
     <div class="header-controls">
+      <button id="cmdPaletteTriggerBtn" class="btn btn-outline btn-sm cmd-trigger-btn" onclick="openCommandPalette()" title="全域快速搜尋 (Ctrl+K 或 /)"><span>🔍 搜尋</span><kbd class="cmd-kbd">Ctrl K</kbd></button>
       <span id="dataProvenanceBadge" class="badge badge-grade-C" style="cursor:help;" title="" role="button" tabindex="0">資料判定中</span>
       <span id="activeModelBadge" class="badge badge-grade-B">模型 v1.0.0</span>
       <button id="motionToggleBtn" class="btn btn-outline btn-sm" onclick="toggleReducedMotion()" title="開關桑基圖資金流動畫">動畫</button>
@@ -814,10 +822,14 @@
           <div class="etf-clean-card">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
-                <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 4：台股 ETF 近一年實際價格走勢比較圖（基期＝100）</div>
-                <div style="font-size:14px; color:#94a3b8;">官方逐日收盤價（價格報酬，不含息）：市值型(0050)、科技(0052)、高股息(0056/00878/00919/00713)與債券(00937B/00679B)</div>
+                <div style="font-size:19px; font-weight:800; color:#f8fafc;">圖 4：核心 ETF 近一年實際價格走勢比較圖（基期＝100）</div>
+                <div style="font-size:14px; color:#94a3b8;">逐日收盤價（價格報酬，不含息）：可切換台股核心 ETF 與美股核心 ETF 比較相對強弱</div>
               </div>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <select id="chart4MarketSwitch" onchange="renderChart4PerfCurve()" style="font-size:13px;">
+                  <option value="TW">🇹🇼 台股核心 ETF</option>
+                  <option value="US">🇺🇸 美股核心 ETF</option>
+                </select>
                 <button id="perfBtn_1Y" class="btn btn-sm" onclick="switchPerfChartHorizon('1Y')">近 1 年</button>
                 <button id="perfBtn_3Y" class="btn btn-outline btn-sm" onclick="switchPerfChartHorizon('3Y')">近 3 年</button>
                 <button id="perfBtn_5Y" class="btn btn-outline btn-sm" onclick="switchPerfChartHorizon('5Y')">近 5 年</button>
@@ -959,6 +971,17 @@
     <div id="drawerBody"></div>
   </aside>
 
+  <!-- 全域快捷搜尋面板 (Ctrl+K / /) -->
+  <div id="cmdPaletteBackdrop" class="cmd-backdrop" onclick="closeCommandPalette()"></div>
+  <div id="cmdPaletteModal" class="cmd-modal" role="dialog" aria-modal="true" aria-label="全域快速搜尋">
+    <div class="cmd-input-wrap">
+      <span style="color:var(--text-muted); font-size:15px;">🔍</span>
+      <input id="cmdPaletteInput" type="text" placeholder="搜尋股票代號、ETF、產業或分頁（如 0050、2330、SMH、模擬投組）…" autocomplete="off" oninput="onCommandSearchInput(this.value)" />
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeCommandPalette()">ESC</button>
+    </div>
+    <div id="cmdPaletteResults" class="cmd-list"></div>
+  </div>
+
   <script src="assets/js/01-core.js"></script>
   <script src="assets/js/02-timeline-data.js"></script>
   <script src="assets/js/03-navigation.js"></script>
@@ -984,5 +1007,6 @@
   <script src="assets/js/23-live-sankey.js"></script>
   <script src="assets/js/24-etf-forward.js"></script>
   <script src="assets/js/25-paper-portfolio.js"></script>
+  <script src="assets/js/26-command-palette.js"></script>
 </body>
 </html>

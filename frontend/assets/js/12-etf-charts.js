@@ -72,7 +72,10 @@ function renderChart2And3Scores() {
   if (!boxA || !boxB || !STATE || !STATE.etf_center) return;
   const all = STATE.etf_center.etfs || [];
   const nonLev = all.filter(e => e.is_leveraged_or_inverse === 0);
-  const liveOf = l => l.filter(e => e.score_source === 'live'), seedOf = l => l.filter(e => e.score_source !== 'live');
+  const twOf = l => l.filter(e => e.listing_market !== 'US' && e.score_source === 'live');
+  const usOf = l => l.filter(e => e.listing_market === 'US');
+  const usIsLive = usOf(all).some(e => e.score_source === 'live');
+  const usHeading = usIsLive ? '🇺🇸 美股（即時評分）' : '🇺🇸 美股（手寫評分，內建種子）';
   const top = (l, key, n) => [...l].sort((a, b) => (b[key] || 0) - (a[key] || 0)).slice(0, n);
   const heading = (t) => `<div style="font-size:13px; font-weight:800; color:#94a3b8; margin:10px 0 4px;">${t}</div>`;
   const rowsHtml = (list, key, colFn) => list.map((e, i) => {
@@ -91,13 +94,15 @@ function renderChart2And3Scores() {
   }).join('');
   const colA = (e, s) => e.conclusion_a_long_term === '需注意集中風險' ? '#f59e0b' : (s >= 80 ? '#10b981' : '#38bdf8');
   const colB = (e, s) => e.is_leveraged_or_inverse ? '#f43f5e' : (e.conclusion_b_short_mid === '條件相對有利' ? '#10b981' : (e.conclusion_b_short_mid === '持續觀察' ? '#38bdf8' : (e.conclusion_b_short_mid === '等待更佳條件' ? '#f59e0b' : '#f43f5e')));
-  const note = '台股為官方行情即時公式評分、美股為手寫評分，尺度不同，因此分開排名、不互相比較。';
+  const note = usIsLive
+    ? '台股與美股分別依各自大盤基準與含稅成本公式即時評分，故分開呈現、各取前 8 名。'
+    : '台股為官方行情即時公式評分、美股為手寫評分，尺度不同，因此分開排名、不互相比較。';
   boxA.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
-    + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA)
-    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
+    + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(twOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA)
+    + heading(usHeading) + rowsHtml(top(usOf(nonLev), 'total_score_a_long_term', 8), 'total_score_a_long_term', colA);
   boxB.innerHTML = `<div style="font-size:12.5px; color:var(--text-secondary);">${note}</div>`
-    + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(liveOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB)
-    + heading('🇺🇸 美股（手寫評分，內建種子）') + rowsHtml(top(seedOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
+    + heading('🇹🇼 台股（即時評分）') + rowsHtml(top(twOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB)
+    + heading(usHeading) + rowsHtml(top(usOf(all), 'total_score_b_short_mid', 8), 'total_score_b_short_mid', colB);
 }
 
 // 圖 4：台股 ETF 近一年實際價格走勢 (可切換 1Y / 3Y / 5Y；3Y、5Y 沒有官方實際走勢，會顯示說明而不畫曲線)
@@ -113,19 +118,20 @@ function switchPerfChartHorizon(h) {
 function renderChart4PerfCurve() {
   const box = document.getElementById('etfChart4PerfCurveBox');
   if (!box || !STATE || !STATE.etf_center) return;
-  // 只畫「真實」的價格走勢：台股 ETF 用官方逐日收盤；美股 ETF 沒有官方歷史行情，不畫。
-  // (舊版是用單一個「近 1 年報酬」數字內插出 6 個點、再對 3/5 年外推，那是假曲線，已移除。)
-  setSourceNote('etfChart4PerfCurveBox', 'etfChart4Note', 'ℹ️ 這張圖只畫官方逐日收盤價的真實走勢（價格報酬，不含息；起點 = 100）。官方行情只回補約 13 個月，沒有 3 年、5 年的實際走勢，所以只提供近 1 年；美股 ETF 沒有官方歷史行情，不畫曲線。');
+  const mkt = (document.getElementById('chart4MarketSwitch') || {}).value || 'TW';
+  setSourceNote('etfChart4PerfCurveBox', 'etfChart4Note', 'ℹ️ 本圖僅繪製實際逐日收盤價走勢（價格報酬，不含息；起點 = 100）。未達 3 年／5 年逐日歷史區間僅顯示提示而不外推假曲線。');
   if (ETF_PERF_HORIZON !== '1Y') {
-    box.innerHTML = '<div class="callout" style="--callout-col:var(--accent-orange);">官方逐日行情只回補約 13 個月，沒有 3 年或 5 年的實際走勢，因此不畫曲線（舊版曾用單一報酬數字外推，已移除）。請切換回「近 1 年」。</div>';
+    box.innerHTML = '<div class="callout" style="--callout-col:var(--accent-orange);">逐日行情回補約 13～24 個月，沒有 3 年或 5 年的實際走勢，請切換回「近 1 年」。</div>';
     return;
   }
-  const codes = ['0050', '0052', '00713', '00878', '0056', '00919', '00937B', '00679B'];
+  const codes = mkt === 'US'
+    ? ['VOO', 'QQQ', 'SMH', 'SCHD', 'TLT', 'GLD', 'VT', 'SOXL']
+    : ['0050', '0052', '00713', '00878', '0056', '00919', '00937B', '00679B'];
   const colors = ['#10b981', '#f59e0b', '#38bdf8', '#a855f7', '#22d3ee', '#fb7185', '#84cc16', '#94a3b8'];
   const etfs = codes.map(c => (STATE.etf_center.etfs || []).find(x => x.etf_code === c))
     .filter(e => e && e.live && Array.isArray(e.live.curve) && e.live.curve.length >= 2);
   if (!etfs.length) {
-    box.innerHTML = '<div class="callout" style="--callout-col:var(--accent-orange);">目前沒有足夠的官方逐日行情可以畫走勢圖（歷史行情仍在回補中）。</div>';
+    box.innerHTML = `<div class="callout" style="--callout-col:var(--accent-orange);">目前尚無足夠的${mkt === 'US' ? '美股' : '台股'}逐日行情可繪製走勢圖，請等待下次雲端同步後自動顯示。</div>`;
     return;
   }
   const t = d => new Date(d + 'T00:00:00Z').getTime();

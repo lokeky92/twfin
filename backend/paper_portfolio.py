@@ -15,7 +15,9 @@ import argparse
 import copy
 import csv
 import json
+import math
 import os
+import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -632,7 +634,93 @@ def prepare_brief_payload(
         "institutional_flows_5d": snap["institutional_flows_5d"],
         "tracked_assets": snap["tracked_assets"],
         "macro_highlights": snap["macro_highlights"],
+        "rebalance_alerts": compute_risk_and_guardrails(state, {"portfolio_nav": [], "benchmark_0050_nav": []})["rebalance_alerts"],
         "policy": state["policy"],
+    }
+
+
+def _nav_mdd_pct(navs):
+    if not navs or len(navs) < 2:
+        return None
+    peak = float(navs[0] or 0)
+    if peak <= 0:
+        return None
+    mdd = 0.0
+    for v in navs:
+        val = float(v or 0)
+        if val <= 0:
+            continue
+        if val > peak:
+            peak = val
+        dd = val / peak - 1.0
+        if dd < mdd:
+            mdd = dd
+    return round(mdd * 100.0, 2)
+
+
+def _nav_vol_and_sharpe(navs, rf_annual=0.017):
+    if not navs or len(navs) < 6:
+        return None, None
+    rets = [navs[i] / navs[i - 1] - 1.0 for i in range(1, len(navs)) if navs[i - 1] and navs[i]]
+    if len(rets) < 5:
+        return None, None
+    sd = statistics.pstdev(rets)
+    vol_ann = sd * math.sqrt(252.0)
+    if vol_ann <= 0:
+        return 0.0, None
+    mean_ann = statistics.mean(rets) * 252.0
+    sharpe = (mean_ann - rf_annual) / vol_ann
+    return round(vol_ann * 100.0, 2), round(sharpe, 2)
+
+
+def compute_risk_and_guardrails(state, curve):
+    """計算模擬投組 MDD、年化波動度、夏普值，以及單一持股集中度／高股息再投入／現金緩衝護欄提示。"""
+    p_navs = (curve or {}).get("portfolio_nav") or []
+    b_navs = (curve or {}).get("benchmark_0050_nav") or []
+    p_mdd = _nav_mdd_pct(p_navs)
+    b_mdd = _nav_mdd_pct(b_navs)
+    p_vol, p_sharpe = _nav_vol_and_sharpe(p_navs)
+    _b_vol, b_sharpe = _nav_vol_and_sharpe(b_navs)
+
+    holdings = list((state.get("holdings") or {}).values())
+    max_holding = max(holdings, key=lambda h: float(h.get("weight_pct") or 0.0), default=None)
+    max_weight_pct = round(float(max_holding.get("weight_pct") or 0.0), 2) if max_holding else 0.0
+    max_weight_ticker = max_holding.get("ticker") if max_holding else None
+    nav = float((state.get("totals") or {}).get("total_nav_twd") or state.get("initial_capital_twd") or INITIAL_CAPITAL_TWD)
+    cash_weight_pct = round(float(state.get("cash_twd") or 0.0) / nav * 100.0, 2) if nav > 0 else 100.0
+
+    alerts = []
+    if max_weight_pct > 35.0 and max_weight_ticker:
+        alerts.append({
+            "code": "HIGH_CONCENTRATION",
+            "level": "warn",
+            "message": f"單一持股 {max_weight_ticker} 權重達 {max_weight_pct:.1f}%（超過 35% 集中度警戒線），建議評估分批再平衡。",
+        })
+    pending_div = float(state.get("pending_high_div_cash_twd") or 0.0)
+    if pending_div >= 10000.0:
+        alerts.append({
+            "code": "PENDING_DIVIDEND_REINVEST",
+            "level": "info",
+            "message": f"待再投入高股息現金已累積 NT$ {pending_div:,.0f}，建議優先評估再投入市值型 ETF（0050 / 006208）。",
+        })
+    if holdings and cash_weight_pct < 10.0:
+        alerts.append({
+            "code": "LOW_CASH_BUFFER",
+            "level": "warn",
+            "message": f"可用現金比重僅剩 {cash_weight_pct:.1f}%（低於 10% 緩衝水位），新增買進宜審慎。",
+        })
+
+    return {
+        "sample_days": len(p_navs),
+        "portfolio_mdd_pct": p_mdd,
+        "benchmark_0050_mdd_pct": b_mdd,
+        "portfolio_vol_pct": p_vol,
+        "portfolio_sharpe": p_sharpe,
+        "benchmark_0050_sharpe": b_sharpe,
+        "max_weight_pct": max_weight_pct,
+        "max_weight_ticker": max_weight_ticker,
+        "cash_weight_pct": cash_weight_pct,
+        "rebalance_alerts": alerts,
     }
 
 
@@ -670,12 +758,14 @@ def load_paper_portfolio_payload(state_path=None, log_path=None, data_json_path=
     taiex_series = collect_taiex_series(data_json_path=data_json_path)
     if not os.path.exists(state_path):
         state = create_initial_state()
+        empty_curve = {"dates": [], "portfolio_nav": [], "benchmark_0050_nav": [], "portfolio_ret_pct": [], "benchmark_ret_pct": []}
         return {
             "available": False,
             "state": state,
             "logs": [],
-            "curve": {"dates": [], "portfolio_nav": [], "benchmark_0050_nav": [], "portfolio_ret_pct": [], "benchmark_ret_pct": []},
+            "curve": empty_curve,
             "taiex_series": taiex_series,
+            "risk_metrics": compute_risk_and_guardrails(state, empty_curve),
         }
 
     with open(state_path, "r", encoding="utf-8") as f:
@@ -713,6 +803,7 @@ def load_paper_portfolio_payload(state_path=None, log_path=None, data_json_path=
         "logs": list(reversed(raw_logs)),
         "curve": curve,
         "taiex_series": taiex_series,
+        "risk_metrics": compute_risk_and_guardrails(state, curve),
     }
 
 
