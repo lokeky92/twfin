@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  models: read
 
 # 避免兩次排程同時執行、互相覆蓋資料庫
 concurrency:
@@ -92,8 +93,8 @@ jobs:
         env:
           # 選用：FRED 免費金鑰 (美國公債殖利率、聯邦資金利率、VIX)。沒設定就略過這幾個指標，其餘照常更新
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-          # 選用：Gemini 免費/付費金鑰，有設定才會執行每日雲端模擬投組 AI 經理決策
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # 免費內建權杖 (搭配 permissions.models: read)：使用 GitHub Models 執行盤後 AI 投組經理決策，免申請外部金鑰
+          GITHUB_TOKEN: ${{ github.token }}
         run: python backend/run_pipeline.py --all
 
       - name: Upload SQLite database to release asset

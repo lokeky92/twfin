@@ -1,13 +1,15 @@
 """
-雲端模擬投資組合經理執行器 (Cloud AI Portfolio Manager Runner)
+雲端模擬投資組合經理執行器 (Cloud AI Portfolio Manager Runner — GitHub Models + 公開新聞 RSS)
 
-於 GitHub Actions 盤後同步完成後呼叫（選用，需設定 GEMINI_API_KEY secret）：
-1. 若未設定 GEMINI_API_KEY，僅確保帳本已完成除息與淨值對帳，安全略過 AI 決策。
-2. 若今日（as_of_date）已有決策紀錄，直接略過避免重複下單。
-3. 透過 Gemini REST API（啟用 Google Search grounding）讀取官方快照 + 查詢當日台股財經新聞、
-   美股費半指數 (SOX) 與聯準會利率動態，依長天期紀律產出 JSON 決策，並經由
-   paper_portfolio.validate_and_apply_decision() 硬性護欄驗證後落盤。
+免外部 AI 金鑰、零額外費用：
+1. 在 GitHub Actions 中直接利用內建 GITHUB_TOKEN (需 permissions.models: read) 呼叫 GitHub Models
+   (`https://models.github.ai/inference/chat/completions`)，無須 Gemini API 或信用卡。
+2. 盤後自動抓取公開財經新聞 RSS（台股／台積電／三大法人；費半／美債殖利率／Fed），精簡打包後
+   提供給模型進行「多方證據 vs 反方風險」雙視角評估。
+3. 採「預設 HOLD、長天期自由判斷」紀律，並以模型備援鏈 (`openai/gpt-4.1` -> `openai/gpt-4o-mini`
+   -> `openai/gpt-4o`) 處理限流；任何 API、解析或風控錯誤皆安全略過，不中斷主站同步。
 """
+import html
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import ssl
 import sys
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import logger  # noqa: E402
@@ -28,11 +31,72 @@ from paper_portfolio import (  # noqa: E402
     mark_to_market_from_db,
     prepare_brief_payload,
     save_state,
+    sync_data_json,
     validate_and_apply_decision,
 )
 
-DEFAULT_AI_MODEL = "gemini-2.5-flash"
-GEMINI_ENDPOINT_TMPL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
+DEFAULT_MODEL_CHAIN = ("openai/gpt-4.1", "openai/gpt-4o-mini", "openai/gpt-4o")
+RSS_FEEDS = (
+    "https://news.google.com/rss/search?q=%E5%8F%B0%E8%82%A1+%E5%8F%B0%E7%A9%8D%E9%9B%BB+%E4%B8%89%E5%A4%A7%E6%B3%95%E4%BA%BA&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+    "https://news.google.com/rss/search?q=%E8%B2%BB%E5%9F%8E%E5%8D%8A%E5%B0%8E%E9%AB%94+%E7%BE%8E%E5%82%B5%E6%AE%96%E5%88%A9%E7%8E%87+Fed&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+)
+_USER_AGENT = "Mozilla/5.0 (compatible; TWFin-Portfolio-Manager/1.0)"
+_FALLBACK_HTTP_CODES = {404, 413, 429}
+
+
+def parse_rss_headlines(xml_text, max_items=6):
+    """從 RSS XML 解析標題與發佈時間，去除 HTML 與重複標題；格式錯誤時安全回傳空清單。"""
+    if not xml_text or not str(xml_text).strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    out = []
+    seen = set()
+    for item in root.findall(".//item"):
+        title_el = item.find("title")
+        if title_el is None or not title_el.text:
+            continue
+        clean_title = re.sub(r"<[^>]+>", "", html.unescape(title_el.text))
+        clean_title = " ".join(clean_title.split())
+        if not clean_title or clean_title in seen:
+            continue
+        seen.add(clean_title)
+        pub_el = item.find("pubDate")
+        pub_str = " ".join((pub_el.text or "").split())[:32] if pub_el is not None and pub_el.text else ""
+        out.append({"title": clean_title[:140], "pub_date": pub_str})
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def fetch_financial_news_rss(feeds=RSS_FEEDS, timeout=10, max_total=12, opener=None):
+    """擷取公開財經新聞 RSS 頭條；任一來源失敗僅記 warning 並略過。"""
+    ctx = ssl.create_default_context()
+    headlines = []
+    seen = set()
+    per_feed = max(1, (max_total + len(feeds) - 1) // max(1, len(feeds)))
+
+    for url in feeds:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/rss+xml, application/xml, text/xml"})
+            if opener is not None:
+                raw = opener(req, timeout)
+            else:
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+            for item in parse_rss_headlines(raw, max_items=per_feed):
+                if item["title"] not in seen:
+                    seen.add(item["title"])
+                    headlines.append(item)
+                    if len(headlines) >= max_total:
+                        return headlines
+        except Exception as exc:  # noqa: BLE001 — 新聞抓取為輔助資訊，絕不中斷主流程
+            logger.warning("財經新聞 RSS 取得失敗（已略過）：%s: %s", type(exc).__name__, exc)
+    return headlines
 
 
 def extract_json_object(raw_text):
@@ -50,62 +114,173 @@ def extract_json_object(raw_text):
     return json.loads(text)
 
 
-def build_manager_prompt(brief):
-    """組裝給長天期模擬投資組合經理的完整決策提示詞。"""
-    as_of = brief["as_of_date"]
-    rules = """
-你是「長天期台股模擬投資組合經理」（不實際下單，僅維護模擬帳本）。請嚴守以下投資策略與紀律：
-1. 操作週期：以數季至數年長天期為主，避免頻繁短線進出。若無明確估值變化、分批建倉時點或再平衡需求，預設動作為 HOLD（續抱），不要每天硬找理由交易。
-2. 標的範圍：以市值型 ETF（0050、006208、0052）、核心半導體權值股（2330 台積電）及高股息現金流標的（0056、00878、00919、00713）為主；可輔以 00891。
-3. 明確排除：嚴禁買進具備上限風險或淨值易受侵蝕的 Covered Call 主動型 ETF（如 00406A）、其他主動型 ETF（如 00400A）或槓桿/反向 ETF（如 00631L）。
-4. 現金流規則：高股息部位除息時已計入可用現金（見 pending_high_div_cash_twd），若該筆金額具規模，優先評估再投入市值型 ETF（0050 / 006208 / 0052）。
-5. 帳務紀律：單筆或當日總買進金額（含 0.1425% × 0.6 手續費）不可超過可用現金 cash_twd；賣出不可超過既有股數；股數須為正整數（支援零股或整張 1000 股）。
-6. 請先利用 Google Search 查詢今日（或最近交易日 {as_of}）台股重要財經新聞、美股費城半導體指數（SOX）最新走勢與美國聯準會（Fed）/ 美債利率動態，再結合下方官方資料庫快照做判斷。
+def compact_brief_for_llm(brief, news_headlines=None):
+    """精簡官方數據與新聞頭條，確保總 token 遠低於 GitHub Models 免費層單次上限。"""
+    p = brief.get("portfolio") or {}
+    holdings = [
+        {
+            "ticker": h.get("ticker"),
+            "name": h.get("name"),
+            "shares": h.get("shares"),
+            "avg_cost": h.get("avg_cost"),
+            "last_price": h.get("last_price"),
+            "weight_pct": h.get("weight_pct"),
+            "unrealized_pnl_pct": h.get("unrealized_pnl_pct"),
+        }
+        for h in (p.get("holdings") or [])
+    ]
+    assets = [
+        {
+            "ticker": a.get("ticker"),
+            "name": a.get("name"),
+            "close": a.get("close_price"),
+            "chg_pct": a.get("change_pct"),
+            "yield_pct": a.get("dividend_yield_pct"),
+            "score_a": a.get("score_a"),
+            "conc_a": a.get("conclusion_a"),
+            "score_b": a.get("score_b"),
+            "conc_b": a.get("conclusion_b"),
+            "pe": a.get("pe_ratio"),
+            "rev_yoy": a.get("rev_yoy_pct"),
+        }
+        for a in (brief.get("tracked_assets") or [])
+    ]
+    return {
+        "as_of_date": brief.get("as_of_date"),
+        "dividends_applied_today": brief.get("dividends_applied_today") or [],
+        "account": {
+            "cash_twd": p.get("cash_twd"),
+            "pending_high_div_cash_twd": p.get("pending_high_div_cash_twd"),
+            "totals": p.get("totals"),
+            "benchmark_0050": {
+                "nav_twd": (p.get("benchmark_0050") or {}).get("nav_twd"),
+                "return_pct": (p.get("benchmark_0050") or {}).get("return_pct"),
+                "last_price": (p.get("benchmark_0050") or {}).get("last_price"),
+            },
+            "holdings": holdings,
+            "last_decision": {
+                "date": p.get("last_decision_date"),
+                "action": p.get("last_action"),
+                "reason": p.get("last_reason"),
+            },
+        },
+        "market_index": brief.get("market_index"),
+        "institutional_flows_5d": (brief.get("institutional_flows_5d") or [])[:5],
+        "tracked_assets": assets,
+        "macro_highlights": brief.get("macro_highlights"),
+        "news_headlines": [n.get("title") for n in (news_headlines or []) if n.get("title")][:12],
+    }
 
-請**只輸出一個合法 JSON 物件**，不要加任何前後說明文字，結構如下：
+
+def build_manager_prompt(brief, news_headlines=None):
+    """組裝給長天期模擬投資組合經理的雙視角自主決策提示詞。"""
+    as_of = brief["as_of_date"]
+    compact = compact_brief_for_llm(brief, news_headlines=news_headlines)
+    rules = f"""
+你是「長天期台股模擬投資組合經理」（不實際下單，僅維護模擬帳本）。請嚴守以下投資紀律並自主判斷：
+1. 操作週期：以數季至數年長天期為主，避免頻繁短線進出。若無明確估值變化、分批布局時點或再平衡需求，請直接選擇 HOLD（orders 給 []），不要每天硬找理由交易。
+2. 標的範圍：以市值型 ETF（0050、006208、0052）、核心半導體權值股（2330 台積電，需資料中有收盤價）及高股息現金流標的（0056、00878、00919、00713）為主；可輔以 00891。
+3. 明確排除：嚴禁買進 Covered Call 主動型 ETF（如 00406A）、其他主動型 ETF（如 00400A）或槓桿/反向 ETF（如 00631L）。
+4. 現金流規則：高股息除息現金會累積在 pending_high_div_cash_twd，若具規模可優先評估再投入市值型 ETF（0050 / 006208 / 0052）。
+5. 帳務紀律：單筆或當日買進總額（含 0.1425% × 0.6 手續費）不可超過可用現金 cash_twd；賣出不可超過既有股數；股數須為正整數。
+6. 雙視角獨立檢驗：先於內心對照「多方證據（基本面/營收/法人回補）」與「反方風險（美債殖利率/費半波動/外資賣壓/乖離風險）」，再做出獨立決策。
+
+請**只輸出一個合法 JSON 物件**，不要加任何前後說明文字或 markdown：
 {{
   "trade_date": "{as_of}",
   "action": "HOLD" | "BUY" | "SELL" | "REBALANCE",
   "orders": [
     {{"action": "BUY" | "SELL", "ticker": "0050", "shares": 1000}}
   ],
-  "reason": "100 字以內的繁體中文決策理由（含宏觀/費半或估值依據）",
-  "briefing_md": "完整簡報（含：總資產與報酬率、與 0050 對照、今日操作與具體理由、後續觀察重點與風險提示）"
+  "reason": "100 字以內的繁體中文決策理由（含多空依據）",
+  "briefing_md": "完整盤後模擬簡報 Markdown（含：總資產與累積報酬率、與 0050 含息基準對照、今日操作與具體理由、後續觀察重點與風險提示）"
 }}
-若決策為 HOLD，orders 請給空陣列 []。
-""".strip().format(as_of=as_of)
-
-    snapshot_json = json.dumps(brief, ensure_ascii=False, indent=2)
-    return f"{rules}\n\n【今日官方資料庫與模擬帳本快照】\n{snapshot_json}"
+""".strip()
+    return f"{rules}\n\n【今日官方數據與財經新聞快照】\n{json.dumps(compact, ensure_ascii=False, indent=2)}"
 
 
-def call_gemini_api(prompt, api_key, model=None, timeout=60):
-    """呼叫 Gemini REST API（含 Google Search grounding）並回傳模型文字。"""
-    chosen = (model or os.environ.get("TWFIN_AI_MODEL") or DEFAULT_AI_MODEL).strip()
-    url = GEMINI_ENDPOINT_TMPL.format(model=chosen)
-    body = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.2},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
+def resolve_ai_token(api_key=None, env=None):
+    """取得雲端 AI 權杖，優先順序：explicit -> GITHUB_MODELS_TOKEN -> GITHUB_TOKEN -> OPENAI_API_KEY。"""
+    if api_key is not None:
+        return str(api_key).strip()
+    e = os.environ if env is None else env
+    for name in ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY"):
+        val = str(e.get(name) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _resolve_model_chain(models=None):
+    if models:
+        return tuple(models)
+    env_models = os.environ.get("TWFIN_AI_MODELS", "").strip()
+    if env_models:
+        parsed = [m.strip() for m in env_models.split(",") if m.strip()]
+        if parsed:
+            return tuple(parsed)
+    return DEFAULT_MODEL_CHAIN
+
+
+def call_github_models_api(prompt, token, models=None, endpoint=None, timeout=60, opener=None):
+    """
+    呼叫 GitHub Models / OpenAI 相容端點，支援遇 429/404/413/5xx 自動切換備援模型。
+    回傳 (response_text, used_model)。絕不在日誌印出 token。
+    """
+    url = (endpoint or os.environ.get("TWFIN_AI_BASE_URL") or GITHUB_MODELS_ENDPOINT).strip()
+    chain = _resolve_model_chain(models)
     ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    candidates = data.get("candidates") or []
-    if not candidates:
-        raise ValueError(f"Gemini API 未回傳 candidates：{data}")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    texts = [p.get("text", "") for p in parts if p.get("text")]
-    return "\n".join(texts).strip()
+    last_exc = None
+
+    for idx, model_name in enumerate(chain):
+        body = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": "你是謹慎、嚴守長天期紀律的台股模擬投資組合經理。只輸出合法 JSON 物件。"},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 1200,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+            method="POST",
+        )
+        try:
+            if opener is not None:
+                raw = opener(req, timeout)
+            else:
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    raw = resp.read().decode("utf-8")
+            data = json.loads(raw)
+            choices = data.get("choices") or []
+            if not choices:
+                raise ValueError(f"模型 {model_name} 未回傳 choices")
+            msg = (choices[0].get("message") or {}).get("content") or ""
+            if not str(msg).strip():
+                raise ValueError(f"模型 {model_name} 回應內容為空")
+            return str(msg).strip(), model_name
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            retryable = exc.code in _FALLBACK_HTTP_CODES or exc.code >= 500
+            if retryable and idx + 1 < len(chain):
+                logger.warning("GitHub Models %s 回傳 HTTP %s，切換備援模型 %s", model_name, exc.code, chain[idx + 1])
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+            last_exc = exc
+            if idx + 1 < len(chain):
+                logger.warning("GitHub Models %s 失敗 (%s)，切換備援模型 %s", model_name, type(exc).__name__, chain[idx + 1])
+                continue
+            raise
+
+    raise last_exc or RuntimeError("無可用的模型")
 
 
 def _write_step_summary(markdown_text):
@@ -126,17 +301,20 @@ def run_daily_ai_manager(
     data_json_path=DEFAULT_DATA_JSON_PATH,
     api_key=None,
     ai_caller=None,
+    news_fetcher=None,
 ):
     """
     執行每日雲端 AI 模擬投資組合經理。
-    保證：無金鑰、API 失敗、或決策違反風控護欄時，絕不中斷主站排程，也不寫入髒資料。
+    保證：無權杖、API 失敗、或決策違反風控護欄時，絕不中斷主站排程，也不寫入髒資料。
     """
-    key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
-    if not key:
-        mtm = mark_to_market_from_db(
-            conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path
-        )
-        return {"status": "skipped_no_api_key", "as_of_date": mtm["snapshot"]["as_of_date"]}
+    if os.environ.get("TWFIN_ENABLE_CLOUD_AI", "1").strip() == "0":
+        mtm = mark_to_market_from_db(conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path)
+        return {"status": "disabled", "as_of_date": mtm["snapshot"]["as_of_date"]}
+
+    token = resolve_ai_token(api_key=api_key)
+    if not token:
+        mtm = mark_to_market_from_db(conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path)
+        return {"status": "skipped_no_token", "as_of_date": mtm["snapshot"]["as_of_date"]}
 
     brief = prepare_brief_payload(
         conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path
@@ -144,12 +322,18 @@ def run_daily_ai_manager(
     if brief.get("already_decided_today"):
         return {"status": "already_decided", "as_of_date": brief["as_of_date"]}
 
-    caller = ai_caller or call_gemini_api
+    fetcher = news_fetcher or fetch_financial_news_rss
+    caller = ai_caller or call_github_models_api
     try:
-        prompt = build_manager_prompt(brief)
-        raw_text = caller(prompt, key)
+        headlines = fetcher()
+        prompt = build_manager_prompt(brief, news_headlines=headlines)
+        called = caller(prompt, token)
+        if isinstance(called, tuple):
+            raw_text, used_model = called[0], called[1]
+        else:
+            raw_text, used_model = called, "custom"
+
         decision = extract_json_object(raw_text)
-        # 若 AI 漏填或填錯日期，統一對齊官方快照交易日
         if not decision.get("trade_date"):
             decision["trade_date"] = brief["as_of_date"]
 
@@ -168,17 +352,21 @@ def run_daily_ai_manager(
         )
         save_state(new_state, state_path)
         append_trade_logs(rows, log_path)
+        if state_path == DEFAULT_STATE_PATH:
+            sync_data_json(state_path=state_path, log_path=log_path, data_json_path=data_json_path)
         briefing_md = new_state.get("last_briefing_md") or format_briefing_markdown(new_state)
         _write_step_summary(briefing_md)
         return {
             "status": "applied",
+            "model": used_model,
+            "news_count": len(headlines or []),
             "as_of_date": new_state["last_decision_date"],
             "action": new_state["last_action"],
             "total_nav_twd": new_state["totals"]["total_nav_twd"],
             "alpha_vs_0050_pct": new_state["totals"]["alpha_vs_0050_pct"],
             "rows_written": len(rows),
         }
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, PortfolioError) as exc:
+    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, PortfolioError, RuntimeError) as exc:
         logger.warning("雲端 AI 投資組合經理執行失敗（已安全略過，保留原帳本）：%s: %s", type(exc).__name__, exc)
         return {"status": "failed_safe", "error": f"{type(exc).__name__}: {exc}"}
 

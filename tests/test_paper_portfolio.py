@@ -206,16 +206,56 @@ class TestCloudAIManager(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_skips_when_no_api_key(self):
-        res = pp_ai.run_daily_ai_manager(
-            state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path, api_key=""
-        )
-        self.assertEqual(res["status"], "skipped_no_api_key")
-        self.assertTrue(os.path.exists(self.state_path))
+    def test_skips_when_no_token(self):
+        saved = {k: os.environ.pop(k, None) for k in ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY")}
+        try:
+            res = pp_ai.run_daily_ai_manager(
+                state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path, api_key=""
+            )
+            self.assertEqual(res["status"], "skipped_no_token")
+            self.assertTrue(os.path.exists(self.state_path))
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
 
-    def test_applies_valid_ai_response_and_blocks_bad_json(self):
+    def test_parse_rss_headlines_dedup_and_safe(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss><channel>
+          <item><title><![CDATA[台積電 <b>2奈米</b> 動能強]]></title><pubDate>Fri, 18 Dec 2026</pubDate></item>
+          <item><title>台積電 2奈米 動能強</title><pubDate>Fri, 18 Dec 2026</pubDate></item>
+          <item><title>費半強彈 美債殖利率回落</title><pubDate>Fri, 18 Dec 2026</pubDate></item>
+        </channel></rss>"""
+        items = pp_ai.parse_rss_headlines(xml, max_items=6)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], "台積電 2奈米 動能強")
+        self.assertEqual(pp_ai.parse_rss_headlines("<not-valid-xml"), [])
+
+    def test_github_models_fallback_chain_on_429(self):
+        import io
+        import urllib.error
+
+        tried = []
+
+        def fake_opener(req, timeout):
+            payload = json.loads(req.data.decode("utf-8"))
+            tried.append(payload["model"])
+            self.assertEqual(req.get_header("Authorization"), "Bearer test-gh-token")
+            if payload["model"] == "openai/gpt-4.1":
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"rate limit"))
+            return json.dumps({
+                "choices": [{"message": {"content": '{"trade_date":"2026-12-10","action":"HOLD","orders":[],"reason":"測試降級成功"}'}}]
+            })
+
+        text, used = pp_ai.call_github_models_api("test prompt", "test-gh-token", opener=fake_opener)
+        self.assertEqual(tried, ["openai/gpt-4.1", "openai/gpt-4o-mini"])
+        self.assertEqual(used, "openai/gpt-4o-mini")
+        self.assertIn("HOLD", text)
+
+    def test_applies_valid_ai_response_and_idempotent(self):
         def fake_ai_ok(prompt, key):
-            return '```json\n{"trade_date": "2026-12-10", "action": "BUY", "orders": [{"action": "BUY", "ticker": "0050", "shares": 1000}], "reason": "建立 0050 核心底倉", "briefing_md": "OK"}\n```'
+            self.assertIn("台積電法說會報喜", prompt)
+            return '```json\n{"trade_date": "2026-12-10", "action": "BUY", "orders": [{"action": "BUY", "ticker": "0050", "shares": 1000}], "reason": "建立 0050 核心底倉", "briefing_md": "OK"}\n```', "openai/gpt-4.1"
 
         res = pp_ai.run_daily_ai_manager(
             state_path=self.state_path,
@@ -223,8 +263,11 @@ class TestCloudAIManager(unittest.TestCase):
             data_json_path=self.data_json_path,
             api_key="dummy-key",
             ai_caller=fake_ai_ok,
+            news_fetcher=lambda: [{"title": "台積電法說會報喜", "pub_date": "2026-12-10"}],
         )
         self.assertEqual(res["status"], "applied")
+        self.assertEqual(res["model"], "openai/gpt-4.1")
+        self.assertEqual(res["news_count"], 1)
         self.assertEqual(res["action"], "BUY")
         logs = pp.read_trade_logs(self.log_path)
         self.assertEqual(len(logs), 1)
@@ -237,18 +280,31 @@ class TestCloudAIManager(unittest.TestCase):
             data_json_path=self.data_json_path,
             api_key="dummy-key",
             ai_caller=fake_ai_ok,
+            news_fetcher=lambda: [],
         )
         self.assertEqual(res2["status"], "already_decided")
 
-    def test_invalid_ai_output_fails_safe(self):
+    def test_invalid_ai_output_and_blacklist_fail_safe(self):
         res = pp_ai.run_daily_ai_manager(
             state_path=self.state_path,
             log_path=self.log_path,
             data_json_path=self.data_json_path,
             api_key="dummy-key",
-            ai_caller=lambda p, k: "not valid json at all",
+            ai_caller=lambda p, k: ("not valid json at all", "openai/gpt-4.1"),
+            news_fetcher=lambda: [],
         )
         self.assertEqual(res["status"], "failed_safe")
+
+        res_blk = pp_ai.run_daily_ai_manager(
+            state_path=self.state_path,
+            log_path=self.log_path,
+            data_json_path=self.data_json_path,
+            api_key="dummy-key",
+            ai_caller=lambda p, k: ('{"trade_date":"2026-12-10","action":"BUY","orders":[{"action":"BUY","ticker":"00406A","shares":1000}],"reason":"試圖買入黑名單"}', "openai/gpt-4.1"),
+            news_fetcher=lambda: [],
+        )
+        self.assertEqual(res_blk["status"], "failed_safe")
+        self.assertIn("PolicyViolationError", res_blk["error"])
 
     def test_sync_data_json_preserves_existing_keys(self):
         pp.load_or_init_state(self.state_path, self.log_path)
