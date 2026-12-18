@@ -1,0 +1,265 @@
+"""長天期模擬投資組合引擎與雲端 AI 決策模組測試 (全離線)"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "backend"))
+
+import paper_portfolio as pp  # noqa: E402
+import paper_portfolio_ai as pp_ai  # noqa: E402
+
+
+class TestCostAndPolicy(unittest.TestCase):
+    def test_commission_discount_and_min_fee(self):
+        # 100,000 * 0.001425 * 0.6 = 85.5 -> round 86
+        fee, tax = pp.calc_trade_costs("BUY", "0050", 100_000)
+        self.assertEqual((fee, tax), (86, 0))
+        # 零股小額交易最低手續費 1 元
+        fee_odd, tax_odd = pp.calc_trade_costs("BUY", "2330", 500)
+        self.assertEqual((fee_odd, tax_odd), (1, 0))
+
+    def test_sell_tax_etf_vs_stock(self):
+        fee_e, tax_e = pp.calc_trade_costs("SELL", "0050", 100_000)
+        self.assertEqual(fee_e, 86)
+        self.assertEqual(tax_e, 100)  # ETF 0.1%
+        fee_s, tax_s = pp.calc_trade_costs("SELL", "2330", 100_000)
+        self.assertEqual(fee_s, 86)
+        self.assertEqual(tax_s, 300)  # 個股 0.3%
+
+    def test_excluded_tickers_guardrail(self):
+        for code, name, lev in [
+            ("00406A", "某主動Covered Call", False),
+            ("00400A", "主動國泰動能高息", False),
+            ("00631L", "元大台灣50正2", True),
+            ("00999A", "新主動型ETF", False),
+            ("00632R", "台灣50反1", False),
+            ("00888", "某主動高息掩護性買權", False),
+        ]:
+            blocked, msg = pp.is_excluded_ticker(code, name=name, is_leveraged=lev)
+            self.assertTrue(blocked, f"{code} 應被攔截")
+            self.assertTrue(len(msg) > 0)
+
+        for ok_code, ok_name in [("0050", "元大台灣50"), ("0052", "富邦科技"), ("2330", "台積電"), ("00878", "國泰永續高股息")]:
+            blocked, _ = pp.is_excluded_ticker(ok_code, name=ok_name, is_leveraged=False)
+            self.assertFalse(blocked, f"{ok_code} 不應被攔截")
+
+
+class TestLedgerOperations(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="twfin_pp_")
+        self.state_path = os.path.join(self.tmp, "portfolio_state.json")
+        self.log_path = os.path.join(self.tmp, "trade_log.csv")
+        self.prices = {"0050": 100.0, "00878": 25.0, "2330": 1000.0, "00406A": 15.0}
+        self.names = {"0050": "元大台灣50", "00878": "國泰永續高股息", "2330": "台積電", "00406A": "主動CoveredCall"}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_init_and_csv_header(self):
+        state = pp.load_or_init_state(self.state_path, self.log_path)
+        self.assertEqual(state["cash_twd"], 1_000_000.0)
+        self.assertEqual(state["holdings"], {})
+        self.assertTrue(os.path.exists(self.log_path))
+        self.assertEqual(pp.read_trade_logs(self.log_path), [])
+
+    def test_buy_weighted_avg_and_sell_realized_pnl(self):
+        state = pp.load_or_init_state(self.state_path, self.log_path)
+        # Day 1: 買進 2330 200 股 @ 1000 (gross 200,000, fee 171)
+        s1, rows1 = pp.validate_and_apply_decision(
+            state,
+            {"trade_date": "2026-12-01", "action": "BUY", "orders": [{"action": "BUY", "ticker": "2330", "shares": 200}], "reason": "長線建倉台積電"},
+            self.prices,
+            self.names,
+        )
+        self.assertEqual(s1["cash_twd"], 1_000_000.0 - 200_000.0 - 171)
+        self.assertEqual(s1["holdings"]["2330"]["shares"], 200)
+        self.assertAlmostEqual(s1["holdings"]["2330"]["avg_cost"], 200_171 / 200, places=3)
+        self.assertEqual(rows1[0]["fee"], 171)
+        self.assertEqual(rows1[0]["tax"], 0)
+
+        # Day 2: 加碼 2330 100 股 @ 1100 (gross 110,000, fee 94)
+        prices2 = {**self.prices, "2330": 1100.0, "0050": 102.0}
+        s2, _ = pp.validate_and_apply_decision(
+            s1,
+            {"trade_date": "2026-12-02", "action": "BUY", "orders": [{"action": "BUY", "ticker": "2330", "shares": 100}], "reason": "分批加碼"},
+            prices2,
+            self.names,
+        )
+        self.assertEqual(s2["holdings"]["2330"]["shares"], 300)
+        expected_avg = (200_171 + 110_094) / 300
+        self.assertAlmostEqual(s2["holdings"]["2330"]["avg_cost"], expected_avg, places=2)
+
+        # Day 3: 全部賣出 300 股 @ 1200 (gross 360,000, fee 308, tax 1080)
+        prices3 = {**self.prices, "2330": 1200.0, "0050": 103.0}
+        s3, rows3 = pp.validate_and_apply_decision(
+            s2,
+            {"trade_date": "2026-12-03", "action": "SELL", "orders": [{"action": "SELL", "ticker": "2330", "shares": 300}], "reason": "獲利了結"},
+            prices3,
+            self.names,
+        )
+        self.assertNotIn("2330", s3["holdings"])
+        self.assertEqual(rows3[0]["fee"], 308)
+        self.assertEqual(rows3[0]["tax"], 1080)
+        self.assertAlmostEqual(s3["totals"]["realized_pnl_twd"], (360_000 - 308 - 1080) - expected_avg * 300, delta=5.0)
+
+    def test_guardrails_cash_oversell_excluded_idempotent_and_reason_len(self):
+        state = pp.load_or_init_state(self.state_path, self.log_path)
+        with self.assertRaises(pp.PolicyViolationError):
+            pp.validate_and_apply_decision(
+                state,
+                {"trade_date": "2026-12-01", "orders": [{"action": "BUY", "ticker": "00406A", "shares": 1000}], "reason": "測試"},
+                self.prices,
+                self.names,
+            )
+        with self.assertRaises(pp.InsufficientCashError):
+            pp.validate_and_apply_decision(
+                state,
+                {"trade_date": "2026-12-01", "orders": [{"action": "BUY", "ticker": "0050", "shares": 11000}], "reason": "超買"},
+                self.prices,
+                self.names,
+            )
+        with self.assertRaises(pp.InsufficientSharesError):
+            pp.validate_and_apply_decision(
+                state,
+                {"trade_date": "2026-12-01", "orders": [{"action": "SELL", "ticker": "0050", "shares": 100}], "reason": "空賣"},
+                self.prices,
+                self.names,
+            )
+        with self.assertRaises(pp.InvalidDecisionError):
+            pp.validate_and_apply_decision(
+                state,
+                {"trade_date": "2026-12-01", "orders": [{"action": "BUY", "ticker": "0050", "shares": 100, "price": 50.0}], "reason": "偏離價格"},
+                self.prices,
+                self.names,
+            )
+
+        long_reason = "長" * 150
+        s1, rows1 = pp.validate_and_apply_decision(
+            state,
+            {"trade_date": "2026-12-01", "action": "HOLD", "orders": [], "reason": long_reason},
+            self.prices,
+            self.names,
+        )
+        self.assertLessEqual(len(rows1[0]["reason"]), 100)
+        with self.assertRaises(pp.AlreadyDecidedError):
+            pp.validate_and_apply_decision(
+                s1,
+                {"trade_date": "2026-12-01", "action": "HOLD", "orders": [], "reason": "重複"},
+                self.prices,
+                self.names,
+            )
+
+    def test_dividends_credit_cash_and_reinvest_0050_benchmark(self):
+        state = pp.load_or_init_state(self.state_path, self.log_path)
+        s1, _ = pp.validate_and_apply_decision(
+            state,
+            {"trade_date": "2026-12-01", "orders": [{"action": "BUY", "ticker": "00878", "shares": 4000}], "reason": "建立高股息現金流"},
+            self.prices,
+            self.names,
+        )
+        cash_before = s1["cash_twd"]
+        bench_shares_before = s1["benchmark_0050"]["shares"]
+
+        events = [("00878", "2026-12-05", 0.5), ("0050", "2026-12-05", 1.0)]
+        s2, applied = pp.apply_dividends(s1, events, self.prices, "2026-12-05")
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(s2["cash_twd"], cash_before + 2000.0)
+        self.assertEqual(s2["pending_high_div_cash_twd"], 2000.0)
+        self.assertGreater(s2["benchmark_0050"]["shares"], bench_shares_before)
+
+        # 重複執行不重複入帳
+        s2_dup, applied_dup = pp.apply_dividends(s2, events, self.prices, "2026-12-05")
+        self.assertEqual(applied_dup, [])
+        self.assertEqual(s2_dup["cash_twd"], s2["cash_twd"])
+
+        # 再投入市值型 0050 應扣除 pending_high_div_cash_twd
+        s3, _ = pp.validate_and_apply_decision(
+            s2,
+            {"trade_date": "2026-12-08", "orders": [{"action": "BUY", "ticker": "0050", "shares": 30}], "reason": "股息再投入 0050"},
+            self.prices,
+            self.names,
+        )
+        self.assertEqual(s3["pending_high_div_cash_twd"], 0.0)
+
+
+class TestCloudAIManager(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="twfin_pp_ai_")
+        self.state_path = os.path.join(self.tmp, "portfolio_state.json")
+        self.log_path = os.path.join(self.tmp, "trade_log.csv")
+        self.data_json_path = os.path.join(self.tmp, "data.json")
+        with open(self.data_json_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "etf_center": {"etfs": [
+                    {"etf_code": "0050", "etf_name": "元大台灣50", "listing_market": "TW", "trade_date": "2026-12-10", "close_price": 91.1, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "00406A", "etf_name": "主動高息", "listing_market": "TW", "trade_date": "2026-12-10", "close_price": 15.0, "is_leveraged_or_inverse": 0},
+                ]},
+                "live_indices": [{"index_name": "發行量加權股價指數", "trade_date": "2026-12-10", "close_index": 38000.0, "change_pct": 0.5}],
+                "institutional_flows": [],
+                "macro_latest": [],
+            }, f, ensure_ascii=False)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_skips_when_no_api_key(self):
+        res = pp_ai.run_daily_ai_manager(
+            state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path, api_key=""
+        )
+        self.assertEqual(res["status"], "skipped_no_api_key")
+        self.assertTrue(os.path.exists(self.state_path))
+
+    def test_applies_valid_ai_response_and_blocks_bad_json(self):
+        def fake_ai_ok(prompt, key):
+            return '```json\n{"trade_date": "2026-12-10", "action": "BUY", "orders": [{"action": "BUY", "ticker": "0050", "shares": 1000}], "reason": "建立 0050 核心底倉", "briefing_md": "OK"}\n```'
+
+        res = pp_ai.run_daily_ai_manager(
+            state_path=self.state_path,
+            log_path=self.log_path,
+            data_json_path=self.data_json_path,
+            api_key="dummy-key",
+            ai_caller=fake_ai_ok,
+        )
+        self.assertEqual(res["status"], "applied")
+        self.assertEqual(res["action"], "BUY")
+        logs = pp.read_trade_logs(self.log_path)
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0]["ticker"], "0050")
+
+        # 同一天再次呼叫應冪等略過
+        res2 = pp_ai.run_daily_ai_manager(
+            state_path=self.state_path,
+            log_path=self.log_path,
+            data_json_path=self.data_json_path,
+            api_key="dummy-key",
+            ai_caller=fake_ai_ok,
+        )
+        self.assertEqual(res2["status"], "already_decided")
+
+    def test_invalid_ai_output_fails_safe(self):
+        res = pp_ai.run_daily_ai_manager(
+            state_path=self.state_path,
+            log_path=self.log_path,
+            data_json_path=self.data_json_path,
+            api_key="dummy-key",
+            ai_caller=lambda p, k: "not valid json at all",
+        )
+        self.assertEqual(res["status"], "failed_safe")
+
+    def test_sync_data_json_preserves_existing_keys(self):
+        pp.load_or_init_state(self.state_path, self.log_path)
+        ok = pp.sync_data_json(state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path)
+        self.assertTrue(ok)
+        with open(self.data_json_path, "r", encoding="utf-8") as f:
+            updated = json.load(f)
+        self.assertIn("etf_center", updated)
+        self.assertIn("paper_portfolio", updated)
+        self.assertEqual(updated["paper_portfolio"]["state"]["cash_twd"], 1_000_000.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

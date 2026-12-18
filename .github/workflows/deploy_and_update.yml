@@ -92,6 +92,8 @@ jobs:
         env:
           # 選用：FRED 免費金鑰 (美國公債殖利率、聯邦資金利率、VIX)。沒設定就略過這幾個指標，其餘照常更新
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          # 選用：Gemini 免費/付費金鑰，有設定才會執行每日雲端模擬投組 AI 經理決策
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python backend/run_pipeline.py --all
 
       - name: Upload SQLite database to release asset
@@ -133,9 +135,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # 拆分部署：index.html (只有程式，改版才會變) 與 data.json (資料快照，每次排程更新)
+          # 同步納入模擬投組帳本檔案 (portfolio_state.json 與 trade_log.csv)
           git add docs/index.html docs/data.json
-          # 防護：pipeline 只應改動 docs/ 下這兩個檔案。若意外改到其他已追蹤檔案，發出警告並還原，避免 git pull 失敗
-          others=$(git status --porcelain --untracked-files=no | grep -v -E ' docs/(index\.html|data\.json)$' || true)
+          [ -f portfolio_state.json ] && git add portfolio_state.json
+          [ -f trade_log.csv ] && git add trade_log.csv
+          # 防護：pipeline 只應改動允許檔案。若意外改到其他已追蹤檔案，發出警告並還原，避免 git pull 失敗
+          others=$(git status --porcelain --untracked-files=no | grep -v -E ' (docs/(index\.html|data\.json)|portfolio_state\.json|trade_log\.csv)$' || true)
           if [ -n "$others" ]; then
             echo "$others"
             echo "::warning title=Pipeline modified unexpected tracked files::$(echo "$others" | head -10 | tr '\n' ' ')"

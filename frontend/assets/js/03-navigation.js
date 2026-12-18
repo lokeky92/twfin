@@ -16,7 +16,8 @@ function updateQuickJumpBar(mode) {
       pill('10 秒結論', 'tenSecPulseGrid') +
       pill('資金流向全景圖', 'sankeyWrapperBox') +
       pill('19 大產業熱度地圖', 'industryHeatmapGrid') +
-      `<button class="quick-jump-pill is-cta" onclick="setAppMode('ETF')">ETF 決策中心 ➔</button>`;
+      `<button class="quick-jump-pill is-cta" onclick="setAppMode('ETF')">ETF 決策中心 ➔</button>` +
+      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
   } else if (mode === 'B') {
     bar.innerHTML = label('本頁導覽') +
       pill('八大資金池', 'eightVitalCardsGrid') +
@@ -35,7 +36,15 @@ function updateQuickJumpBar(mode) {
       pill('⑤ 圖表', 'etfChart1FlowsBox') +
       pill('重疊比較', 'etfChart6OverlapMatrixBox') +
       pill('我的投組', 'userPortfolioAnalysisOutput') +
-      pill('🤖 AI 研究團隊', 'argonMultiAgentCenterSection', 'is-ai');
+      pill('🤖 AI 研究團隊', 'argonMultiAgentCenterSection', 'is-ai') +
+      `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
+  } else if (mode === 'PORT') {
+    bar.innerHTML = label('本頁導覽') +
+      pill('最新盤後簡報', 'ppBriefingCard') +
+      pill('績效 vs 0050', 'ppCurveCard') +
+      pill('目前持股', 'ppHoldingsCard') +
+      pill('手動記帳', 'ppOrderCard') +
+      pill('操作日誌', 'ppLogCard');
   }
 }
 
@@ -46,42 +55,57 @@ function setAppMode(mode) {
   document.getElementById('btnModeC').className = 'mode-btn' + (mode === 'C' ? ' active-C' : '');
   const btnEtf = document.getElementById('btnModeETF');
   if (btnEtf) btnEtf.className = 'mode-btn' + (mode === 'ETF' ? ' active-ETF' : '');
+  const btnPort = document.getElementById('btnModePORT');
+  if (btnPort) btnPort.className = 'mode-btn' + (mode === 'PORT' ? ' active-PORT' : '');
 
   // 同步更新手機底部 App 導覽列高亮狀態
   const mobA = document.getElementById('mobBtnModeA');
   const mobB = document.getElementById('mobBtnModeB');
   const mobC = document.getElementById('mobBtnModeC');
   const mobE = document.getElementById('mobBtnModeETF');
+  const mobP = document.getElementById('mobBtnModePORT');
   if (mobA) mobA.className = 'mob-nav-btn' + (mode === 'A' ? ' active-A' : '');
   if (mobB) mobB.className = 'mob-nav-btn' + (mode === 'B' ? ' active-B' : '');
   if (mobC) mobC.className = 'mob-nav-btn' + (mode === 'C' ? ' active-C' : '');
   if (mobE) mobE.className = 'mob-nav-btn' + (mode === 'ETF' ? ' active-ETF' : '');
+  if (mobP) mobP.className = 'mob-nav-btn' + (mode === 'PORT' ? ' active-PORT' : '');
 
   const layer1 = document.getElementById('layer1MapSection');
   const layer2 = document.getElementById('layer2AnalysisSection');
   const layer3 = document.getElementById('proResearchSection');
   const layerEtf = document.getElementById('etfDecisionCenterSection');
+  const layerPort = document.getElementById('paperPortfolioPageSection');
 
   if (mode === 'A') {
     layer1.style.display = 'block';
     layer2.style.display = 'none';
     layer3.style.display = 'none';
     if (layerEtf) layerEtf.style.display = 'none';
+    if (layerPort) layerPort.style.display = 'none';
   } else if (mode === 'B') {
     layer1.style.display = 'none';
     layer2.style.display = 'block';
     layer3.style.display = 'none';
     if (layerEtf) layerEtf.style.display = 'none';
+    if (layerPort) layerPort.style.display = 'none';
   } else if (mode === 'C') {
     layer1.style.display = 'none';
     layer2.style.display = 'none';
     layer3.style.display = 'block';
     if (layerEtf) layerEtf.style.display = 'none';
+    if (layerPort) layerPort.style.display = 'none';
   } else if (mode === 'ETF') {
     layer1.style.display = 'none';
     layer2.style.display = 'none';
     layer3.style.display = 'none';
     if (layerEtf) layerEtf.style.display = 'block';
+    if (layerPort) layerPort.style.display = 'none';
+  } else if (mode === 'PORT') {
+    layer1.style.display = 'none';
+    layer2.style.display = 'none';
+    layer3.style.display = 'none';
+    if (layerEtf) layerEtf.style.display = 'none';
+    if (layerPort) layerPort.style.display = 'block';
   }
   updateQuickJumpBar(mode);
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -249,9 +273,11 @@ async function refreshFromApi() {
     const changed = dashboardFingerprint(data) !== dashboardFingerprint(embedded);
     STATE = data;
     if (changed) renderAll();
+    else if (typeof renderPaperPortfolio === 'function') renderPaperPortfolio();
     setApiBanner(null);
   } else {
     API_MODE = 'snapshot';
+    if (typeof renderPaperPortfolio === 'function') renderPaperPortfolio();
     const when = (embedded && embedded.generated_at) || '未知';
     if (API_REASON === 'no-api') {
       // 純靜態託管 (GitHub Pages / Cloudflare) 本來就沒有 API，這是正常模式：低調提示，可關閉
@@ -373,6 +399,7 @@ function renderAll() {
   renderStrategySim();
   renderGovernance();
   renderEtfDecisionCenter();
+  if (typeof renderPaperPortfolio === 'function') renderPaperPortfolio();
   updateQuickJumpBar(APP_MODE);
 
   if (APP_MODE === 'A') {

@@ -121,6 +121,7 @@ body.reduced-motion .live-dot::before { animation: none; }
 .mode-btn.active-B { background: rgba(56,189,248,.16); color: #7dd3fc; border-color: rgba(56,189,248,.5); }
 .mode-btn.active-C { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.5); }
 .mode-btn.active-ETF { background: rgba(245,158,11,.16); color: #fcd34d; border-color: rgba(245,158,11,.55); }
+.mode-btn.active-PORT { background: rgba(16,185,129,.20); color: #34d399; border-color: rgba(16,185,129,.6); }
 .mode-btn[class*="active-"] .mode-no { opacity: 1; }
 
 .header-controls { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; margin-left: auto; }
@@ -1088,7 +1089,7 @@ body.reduced-motion .mob-flow-acc-bar-fill {
   /* 2. 手機專用底部固定 App 導航列 (高度 58px，大拇指一鍵切換四大中心) */
   .mobile-bottom-nav {
     display: grid !important;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     position: fixed;
     left: 0;
     right: 0;
@@ -1125,6 +1126,7 @@ body.reduced-motion .mob-flow-acc-bar-fill {
   .mob-nav-btn.active-B { background: rgba(56, 189, 248, 0.22); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); }
   .mob-nav-btn.active-C { background: rgba(168, 85, 247, 0.22); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.5); }
   .mob-nav-btn.active-ETF { background: rgba(245, 158, 11, 0.25); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.6); }
+  .mob-nav-btn.active-PORT { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.6); }
 
   /* 3. 快速定位次導覽列：手機改為不固定 (relative) 或極薄單行橫滑，完全不遮擋閱讀畫面 */
   .quick-jump-bar {

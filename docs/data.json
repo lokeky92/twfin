@@ -34023,5 +34023,173 @@
    "LIVE-IMPROVE-LEVERAGED_TURNOVER"
   ],
   "method_note": "規則式稽核 (非語言模型)；規則與門檻見 live_audit_session.py 頂端。"
+ },
+ "paper_portfolio": {
+  "available": true,
+  "state": {
+   "schema_version": 1,
+   "account_name": "長天期台股模擬投資組合",
+   "created_at": "2026-12-18T23:15:56+08:00",
+   "updated_at": "2026-12-18T23:26:50+08:00",
+   "initial_capital_twd": 1000000.0,
+   "cash_twd": 697742.0,
+   "fee_config": {
+    "commission_rate": 0.001425,
+    "commission_discount": 0.6,
+    "min_commission_twd": 1,
+    "etf_tax_rate": 0.001,
+    "stock_tax_rate": 0.003
+   },
+   "policy": {
+    "horizon": "長天期（數季至數年），無明確估值變化或再平衡需求預設 HOLD",
+    "core_universe": [
+     "0050",
+     "006208",
+     "0052",
+     "2330",
+     "0056",
+     "00878",
+     "00919",
+     "00713",
+     "00891"
+    ],
+    "market_cap_tickers": [
+     "0050",
+     "006208",
+     "0052"
+    ],
+    "high_dividend_tickers": [
+     "0056",
+     "00878",
+     "00919",
+     "00713"
+    ],
+    "excluded_tickers": [
+     "00400A",
+     "00406A",
+     "00631L"
+    ],
+    "dividend_rule": "高股息除息現金計入可用現金，並優先評估再投入市值型 ETF（0050/006208/0052）"
+   },
+   "holdings": {
+    "0050": {
+     "ticker": "0050",
+     "name": "元大台灣50",
+     "asset_type": "ETF",
+     "shares": 2000,
+     "avg_cost": 91.178,
+     "last_price": 90.0,
+     "first_buy_date": "2026-12-10",
+     "market_value_twd": 180000.0,
+     "unrealized_pnl_twd": -2356.0,
+     "unrealized_pnl_pct": -1.29,
+     "weight_pct": 18.07
+    },
+    "00713": {
+     "ticker": "00713",
+     "name": "元大台灣高息低波",
+     "asset_type": "ETF",
+     "shares": 2000,
+     "avg_cost": 59.951,
+     "last_price": 59.1,
+     "first_buy_date": "2026-12-10",
+     "market_value_twd": 118200.0,
+     "unrealized_pnl_twd": -1702.0,
+     "unrealized_pnl_pct": -1.42,
+     "weight_pct": 11.87
+    }
+   },
+   "benchmark_0050": {
+    "initialized": true,
+    "start_date": "2026-12-10",
+    "entry_price": 91.1,
+    "shares": 10967.563117,
+    "initial_fee_twd": 855,
+    "dividends_reinvested_twd": 0.0,
+    "processed_ex_dates": [],
+    "last_price": 90.0,
+    "nav_twd": 987080.68,
+    "return_pct": -1.29,
+    "methodology": "初始日扣除單次買進手續費後全額買入 0050 並持有，除息當日按收盤價自動再投入（無未來資料）"
+   },
+   "dividends_received": [],
+   "pending_high_div_cash_twd": 0.0,
+   "totals": {
+    "as_of_date": "2026-12-18",
+    "market_value_twd": 298200.0,
+    "total_nav_twd": 995942.0,
+    "cum_return_pct": -0.41,
+    "alpha_vs_0050_pct": 0.88,
+    "total_fees_paid_twd": 258,
+    "total_tax_paid_twd": 0,
+    "total_dividends_twd": 0,
+    "realized_pnl_twd": 0.0
+   },
+   "last_decision_date": "2026-12-10",
+   "last_action": "BUY",
+   "last_reason": "美債殖利率近5%且外資連賣，採長天期分批建倉30%：買0050(2千股)建立市值核心、00713(2千股)作低波高息現金流，保留7成現金待回檔布局。",
+   "last_briefing_md": "### 【台股長天期模擬投組盤後簡報｜快照日 2026-12-10（結合 2026-12-18 即時宏觀與新聞）】\n- **目前總資產與累積報酬率**：NT$ 999,742（累積報酬 `-0.03%`，含首筆買進手續費 NT$ 258｜可用現金 NT$ 697,742，現金比重 69.8%）\n- **與同期買進持有 0050 對照**：0050 含息基準淨值 NT$ 999,145（`-0.09%`）｜投組超額報酬 `+0.06%`\n- **今日操作（BUY）與具體理由**：\n  - 買進 `0050 元大台灣50` **2,000 股** @ 91.10（成交金額 NT$ 182,200、手續費 NT$ 156）\n  - 買進 `00713 元大台灣高息低波` **2,000 股** @ 59.90（成交金額 NT$ 119,800、手續費 NT$ 102）\n  - 理由：官方快照基準日外資連 5 賣、美債 10 年期殖利率 5.01%（12/18 仍處 4.90%~4.98% 高檔，且台灣央行 12/17 預防性升息半碼），短線模型 B 顯示追高風險偏高；依長天期分批紀律先建立約 30% 底倉（市值核心 `0050` 搭配防禦型高息 `00713`），保留約 70% 現金等待後續回檔與 `2330`（12/18 外資回補收 2,125 元）更佳分批切入點。\n- **後續觀察重點與風險提示**：\n  1. 持續追蹤美股費半（SOX 約 10,000~10,180 點強彈後能否守穩）與美國 10 年期公債殖利率是否跌破 4.8% 減輕估值壓力。\n  2. 觀察外資現貨買超能否由被動指數調整轉為主動連續回補（注意 `2330` 與台指期外資未平倉空單變化）。\n  3. `00713` 未來除息現金將自動計入可用現金，屆時優先評估再投入 `0050` 或 `0052`；嚴守排除 `00406A` 等主動型/Covered Call/槓反 ETF。"
+  },
+  "logs": [
+   {
+    "date": "2026-12-10",
+    "action": "BUY",
+    "ticker": "00713",
+    "name": "元大台灣高息低波",
+    "shares": "2000",
+    "price": "59.9",
+    "gross_amount": "119800.0",
+    "fee": "102",
+    "tax": "0",
+    "net_cash_flow": "-119902.0",
+    "cash_after": "697742.0",
+    "total_nav": "999742.0",
+    "cum_return_pct": "-0.03",
+    "benchmark_0050_price": "91.1",
+    "benchmark_0050_nav": "999145.0",
+    "benchmark_0050_return_pct": "-0.09",
+    "alpha_pct": "0.06",
+    "decision_source": "ai_local",
+    "reason": "美債殖利率近5%且外資連賣，採長天期分批建倉30%：買0050(2千股)建立市值核心、00713(2千股)作低波高息現金流，保留7成現金待回檔布局。"
+   },
+   {
+    "date": "2026-12-10",
+    "action": "BUY",
+    "ticker": "0050",
+    "name": "元大台灣50",
+    "shares": "2000",
+    "price": "91.1",
+    "gross_amount": "182200.0",
+    "fee": "156",
+    "tax": "0",
+    "net_cash_flow": "-182356.0",
+    "cash_after": "817644.0",
+    "total_nav": "999742.0",
+    "cum_return_pct": "-0.03",
+    "benchmark_0050_price": "91.1",
+    "benchmark_0050_nav": "999145.0",
+    "benchmark_0050_return_pct": "-0.09",
+    "alpha_pct": "0.06",
+    "decision_source": "ai_local",
+    "reason": "美債殖利率近5%且外資連賣，採長天期分批建倉30%：買0050(2千股)建立市值核心、00713(2千股)作低波高息現金流，保留7成現金待回檔布局。"
+   }
+  ],
+  "curve": {
+   "dates": [
+    "2026-12-10"
+   ],
+   "portfolio_nav": [
+    999742.0
+   ],
+   "benchmark_0050_nav": [
+    999145.0
+   ],
+   "portfolio_ret_pct": [
+    -0.03
+   ],
+   "benchmark_ret_pct": [
+    -0.09
+   ]
+  }
  }
 }

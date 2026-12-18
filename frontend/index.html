@@ -21,12 +21,13 @@
       </div>
     </div>
 
-    <!-- 四大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 投資決策中心) -->
+    <!-- 五大核心導覽 (Layer 1 動態經濟地圖 / Layer 2 研究分析 / Layer 3 專業數據 / ETF 投資決策中心 / 模擬投組) -->
     <div class="mode-switcher" role="tablist">
       <button id="btnModeA" class="mode-btn active-A" onclick="setAppMode('A')"><span class="mode-no">1</span>動態地圖</button>
       <button id="btnModeB" class="mode-btn" onclick="setAppMode('B')"><span class="mode-no">2</span>研究分析</button>
       <button id="btnModeC" class="mode-btn" onclick="setAppMode('C')"><span class="mode-no">3</span>專業數據</button>
       <button id="btnModeETF" class="mode-btn" onclick="setAppMode('ETF')">ETF 決策中心</button>
+      <button id="btnModePORT" class="mode-btn" onclick="setAppMode('PORT')">💼 模擬投組</button>
     </div>
 
     <div class="header-controls">
@@ -60,6 +61,10 @@
     <button id="mobBtnModeETF" class="mob-nav-btn" onclick="setAppMode('ETF')">
       <span class="mob-icon">🎯</span>
       <span>ETF決策</span>
+    </button>
+    <button id="mobBtnModePORT" class="mob-nav-btn" onclick="setAppMode('PORT')">
+      <span class="mob-icon">💼</span>
+      <span>模擬投組</span>
     </button>
   </nav>
 
@@ -936,6 +941,13 @@
         <div id="maPanel_SETTINGS" style="display:none;"></div>
       </div>
     </div>
+
+    <!-- =====================================================================
+         【第五主分頁：長天期台股模擬投資組合經理 (Paper Portfolio Manager)】
+         ===================================================================== -->
+    <div id="paperPortfolioPageSection" style="display:none;">
+      <div id="paperPortfolioContainer"></div>
+    </div>
   </main>
 
   <!-- 右側滑出式「AI 白話六問解說與詳細數據」抽屜 (Slide-over Drawer) -->
@@ -974,5 +986,6 @@
   <script src="assets/js/22-strategy-sim.js"></script>
   <script src="assets/js/23-live-sankey.js"></script>
   <script src="assets/js/24-etf-forward.js"></script>
+  <script src="assets/js/25-paper-portfolio.js"></script>
 </body>
 </html>

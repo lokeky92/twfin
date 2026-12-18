@@ -23,6 +23,7 @@ URL_TPEX = "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate={s}&en
 LOOKBACK_DAYS = 400          # 抓取視窗 (比 365 天多一些，涵蓋年初的除息日)
 WINDOW_DAYS = 365
 MIN_SERIES_FOR_YEAR = 253    # 與價格報酬 (252 個交易日前) 相同
+EXTRA_DIVIDEND_CODES = ("2330",)
 
 
 def _num(x):
@@ -148,7 +149,7 @@ def refresh(conn, today=None):
     from etf_live_data import tw_etf_codes
     today = today or date.today()
     s, e = today - timedelta(days=LOOKBACK_DAYS), today
-    codes = set(tw_etf_codes(conn))
+    codes = set(tw_etf_codes(conn)) | set(EXTRA_DIVIDEND_CODES)
     res = {}
     plans = (("TWSE", URL_TWSE.format(s=s.strftime("%Y%m%d"), e=e.strftime("%Y%m%d")), parse_twse),
              ("TPEx", URL_TPEX.format(s=s.strftime("%Y/%m/%d"), e=e.strftime("%Y/%m/%d")), parse_tpex))

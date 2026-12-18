@@ -363,6 +363,46 @@ class TestServerAPI(unittest.TestCase):
         self.assertIn('id="twfin-snapshot"', html)
         self.assertNotIn("</script><script>alert(1)", html)
 
+    def test_paper_portfolio_decision_api(self):
+        tmp = tempfile.mkdtemp(prefix="twfin_pp_srv_")
+        prev_s = os.environ.get("TWFIN_PORTFOLIO_STATE_PATH")
+        prev_l = os.environ.get("TWFIN_PORTFOLIO_LOG_PATH")
+        os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = os.path.join(tmp, "state.json")
+        os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = os.path.join(tmp, "log.csv")
+        try:
+            # 未提供管理權杖應回 401
+            st_unauth, _ = self._post("/api/paper_portfolio/decision", {"action": "HOLD", "orders": [], "reason": "test"}, token="wrong")
+            self.assertEqual(st_unauth, 401)
+
+            # 買進黑名單 00406A 應被風控攔截回 400
+            st_blk, body_blk = self._post(
+                "/api/paper_portfolio/decision",
+                {"action": "BUY", "orders": [{"action": "BUY", "ticker": "00406A", "shares": 1000, "price": 15.0}], "reason": "測試黑名單"},
+            )
+            self.assertEqual(st_blk, 400)
+            self.assertIn("00406A", body_blk["message"])
+
+            # 正常買進 0050
+            st_ok, body_ok = self._post(
+                "/api/paper_portfolio/decision",
+                {"action": "BUY", "orders": [{"action": "BUY", "ticker": "0050", "shares": 1000}], "reason": "API 建倉測試"},
+            )
+            self.assertEqual(st_ok, 200)
+            self.assertEqual(body_ok["decision"]["action"], "BUY")
+            pp_data = body_ok["dashboard"]["paper_portfolio"]
+            self.assertEqual(pp_data["state"]["holdings"]["0050"]["shares"], 1000)
+            self.assertEqual(len(pp_data["logs"]), 1)
+        finally:
+            if prev_s is None:
+                os.environ.pop("TWFIN_PORTFOLIO_STATE_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = prev_s
+            if prev_l is None:
+                os.environ.pop("TWFIN_PORTFOLIO_LOG_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = prev_l
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

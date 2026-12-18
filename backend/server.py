@@ -31,6 +31,16 @@ from live_pulse import compute_home_pulse
 from live_scoring import compute_industry_metrics, flow_matrix, load_inputs as load_scoring_inputs
 from live_views import institutional_view, label_reports, macro_with_live_taiex
 from snapshot_bundle import inline_snapshot
+from paper_portfolio import (
+    PortfolioError,
+    append_trade_logs,
+    get_default_paths,
+    load_paper_portfolio_payload,
+    mark_to_market_from_db,
+    save_state,
+    sync_data_json,
+    validate_and_apply_decision,
+)
 from scoring import (
     DEFAULT_THRESHOLDS,
     classify_alert_level,
@@ -83,7 +93,8 @@ LIVE_SECTIONS = ["上市櫃月營收與估值 (MOPS/TWSE/TPEx)", "三大法人�
                  "個股研究名單 (全市場機械式篩選)", "固定研究報告：每日／每週／每月／每季 (即時產生；季報在本季營收湊滿三個月前標示累積中)",
                  "三大法人表 (官方逐日與逐日加總的週／月累計)", "總體指標中的加權指數",
                  "前瞻追蹤回測 (每日評分快照 × 類股報酬指數)", "規則模擬器 (固定規則 × 類股報酬指數)",
-                 "ETF 前瞻追蹤 (每日 A/B 評分快照 × 實際報酬)", "情境條件監控 (逐條用最新資料判定情境文字裡的條件)", "總體指標：M1B／M2、外匯存底、CPI、景氣燈號、五大銀行放款利率、海關出口、外銷訂單、新台幣匯率、全體月營收 (央行／國發會／財政部／經濟部／MOPS)；設定 FRED 金鑰後加入美債殖利率、聯邦資金利率、VIX、廣義美元指數", "三大法人逐日列的融資餘額 (證交所) 與外資臺股期貨未平倉 (期交所；只能從開始抓的那天起累積)", "台股 ETF 規模 (官方發行單位數 × 收盤價)、追蹤指數與成立日 (證交所基金基本資料)、配息率與近 1 年含息報酬 (除權息表)", "首頁資金輪動時間軸 (真實評分快照)", "本週變化 (快照與法人資金的週比較)"]
+                 "ETF 前瞻追蹤 (每日 A/B 評分快照 × 實際報酬)", "情境條件監控 (逐條用最新資料判定情境文字裡的條件)", "總體指標：M1B／M2、外匯存底、CPI、景氣燈號、五大銀行放款利率、海關出口、外銷訂單、新台幣匯率、全體月營收 (央行／國發會／財政部／經濟部／MOPS)；設定 FRED 金鑰後加入美債殖利率、聯邦資金利率、VIX、廣義美元指數", "三大法人逐日列的融資餘額 (證交所) 與外資臺股期貨未平倉 (期交所；只能從開始抓的那天起累積)", "台股 ETF 規模 (官方發行單位數 × 收盤價)、追蹤指數與成立日 (證交所基金基本資料)、配息率與近 1 年含息報酬 (除權息表)", "首頁資金輪動時間軸 (真實評分快照)", "本週變化 (快照與法人資金的週比較)",
+"長天期模擬投資組合帳本 (portfolio_state.json / trade_log.csv，含 0050 含息基準與除息自動入帳)"]
 SEED_SECTIONS = ["總體經濟指標中尚無免費官方來源的項目 (GDP、存放款餘額、證券劃撥、ICE 美元指數 DXY、SOX；以及官方尚未公布的最新期間)", "資產配置流向矩陣 (總體背景桑基圖)",
                  "八大資金池卡片", "情境分析的敘事與主觀參考權重 (已收進折疊的手寫存檔)", "舊版示範回測 (手寫數據，非實測；已收進折疊的手寫存檔)",
                  "ETF 費用率、追蹤誤差、持股權重、上櫃 ETF 規模與美國 ETF 全部欄位 (人工維護／手寫)", "ETF 舊版研究報告與回測 (手寫示範數字)", "AI 研究團隊 (規則式模擬)",
@@ -130,6 +141,7 @@ def get_dashboard_payload(use_cache=True):
             _payload_cache["data"] = cached
     payload = dict(cached)
     payload["multi_agent_center"] = get_multi_agent_state()
+    payload["paper_portfolio"] = load_paper_portfolio_payload()
     return payload
 
 
@@ -943,12 +955,47 @@ def _handle_run_session(payload):
     return {"status": "ok", "multi_agent_center": bundle}
 
 
+def _handle_paper_portfolio_decision(payload):
+    state_path, log_path = get_default_paths()
+    res = mark_to_market_from_db(state_path=state_path, log_path=log_path)
+    snap = res["snapshot"]
+    decision = dict(payload or {})
+    if not decision.get("trade_date"):
+        decision["trade_date"] = snap["as_of_date"]
+    try:
+        new_state, rows = validate_and_apply_decision(
+            res["state"],
+            decision,
+            prices_by_ticker=snap["prices"],
+            names_by_ticker=snap["names"],
+            leveraged_set=snap["leveraged_codes"],
+            force=bool(decision.get("force")),
+            decision_source="web_manual",
+        )
+    except PortfolioError as e:
+        raise ValueError(str(e)) from e
+    save_state(new_state, state_path)
+    append_trade_logs(rows, log_path)
+    if not os.environ.get("TWFIN_PORTFOLIO_STATE_PATH"):
+        sync_data_json(state_path=state_path, log_path=log_path)
+    return {
+        "status": "ok",
+        "decision": {
+            "date": new_state["last_decision_date"],
+            "action": new_state["last_action"],
+            "rows_written": len(rows),
+        },
+        "dashboard": get_dashboard_payload(),
+    }
+
+
 POST_ROUTES = {
     "/api/rescore": _handle_rescore,
     "/api/update_governance": _handle_update_governance,
     "/api/probe_sources": _handle_probe_sources,
     "/api/multi_agent/proposal_decision": _handle_proposal_decision,
     "/api/multi_agent/run_session": _handle_run_session,
+    "/api/paper_portfolio/decision": _handle_paper_portfolio_decision,
 }
 
 
