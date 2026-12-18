@@ -40,6 +40,7 @@ function updateQuickJumpBar(mode) {
       `<button class="quick-jump-pill is-cta" onclick="setAppMode('PORT')">💼 模擬投組 ➔</button>`;
   } else if (mode === 'PORT') {
     bar.innerHTML = label('本頁導覽') +
+      pill('大盤買賣點圖', 'ppMarketChartCard') +
       pill('最新盤後簡報', 'ppBriefingCard') +
       pill('績效 vs 0050', 'ppCurveCard') +
       pill('目前持股', 'ppHoldingsCard') +

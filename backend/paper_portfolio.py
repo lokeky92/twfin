@@ -988,15 +988,79 @@ def format_briefing_markdown(state):
     ])
 
 
-def load_paper_portfolio_payload(state_path=None, log_path=None):
+def collect_taiex_series(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, limit=260):
+    """
+    彙整「發行量加權股價指數」每日收盤走勢，供模擬投組大盤買賣點圖表使用。
+    合併 SQLite (`index_price_history` + `live_market_indices`) 與 `docs/data.json`，
+    全部正規化為 ISO 日期 (`YYYY-MM-DD`) 並依日期遞增排序。
+    """
+    by_date = {}
+    own_conn = conn is None
+    if own_conn:
+        try:
+            conn = get_connection()
+        except Exception:  # noqa: BLE001
+            conn = None
+
+    if conn is not None:
+        try:
+            for table, col_date, col_val in (
+                ("index_price_history", "trade_date", "close_index"),
+                ("live_market_indices", "trade_date", "close_index"),
+            ):
+                rows = _safe_query(
+                    conn,
+                    f"SELECT {col_date} AS dt, {col_val} AS val FROM {table} WHERE index_name = '發行量加權股價指數'",
+                )
+                for r in rows:
+                    iso = to_iso_date(r.get("dt"))
+                    val = r.get("val")
+                    if iso and val is not None and float(val) > 0:
+                        by_date[iso] = round(float(val), 2)
+        finally:
+            if own_conn:
+                conn.close()
+
+    if data_json_path and os.path.exists(data_json_path):
+        try:
+            with open(data_json_path, "r", encoding="utf-8") as f:
+                dj = json.load(f)
+            for r in dj.get("live_indices") or []:
+                if r.get("index_name") == "發行量加權股價指數":
+                    iso = to_iso_date(r.get("trade_date"))
+                    val = r.get("close_index")
+                    if iso and val is not None and float(val) > 0 and iso not in by_date:
+                        by_date[iso] = round(float(val), 2)
+            for pt in (dj.get("paper_portfolio") or {}).get("taiex_series") or []:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    iso = to_iso_date(pt[0])
+                    if iso and pt[1] and float(pt[1]) > 0 and iso not in by_date:
+                        by_date[iso] = round(float(pt[1]), 2)
+        except Exception:  # noqa: BLE001
+            pass
+
+    ordered = sorted(by_date.items())
+    if limit and len(ordered) > limit:
+        ordered = ordered[-limit:]
+    return [[d, v] for d, v in ordered]
+
+
+def load_paper_portfolio_payload(state_path=None, log_path=None, data_json_path=DEFAULT_DATA_JSON_PATH):
     """提供給 server.py / 前端儀表板的完整模擬投組 payload。"""
     if state_path is None or log_path is None:
         d_state, d_log = get_default_paths()
         state_path = state_path or d_state
         log_path = log_path or d_log
+    taiex_series = collect_taiex_series(data_json_path=data_json_path)
     if not os.path.exists(state_path):
         state = create_initial_state()
-        return {"available": False, "state": state, "logs": [], "curve": {"dates": [], "portfolio_nav": [], "benchmark_0050_nav": [], "portfolio_ret_pct": [], "benchmark_ret_pct": []}}
+        return {
+            "available": False,
+            "state": state,
+            "logs": [],
+            "curve": {"dates": [], "portfolio_nav": [], "benchmark_0050_nav": [], "portfolio_ret_pct": [], "benchmark_ret_pct": []},
+            "taiex_series": taiex_series,
+        }
 
     with open(state_path, "r", encoding="utf-8") as f:
         state = json.load(f)
@@ -1032,6 +1096,7 @@ def load_paper_portfolio_payload(state_path=None, log_path=None):
         "state": state,
         "logs": list(reversed(raw_logs)),
         "curve": curve,
+        "taiex_series": taiex_series,
     }
 
 
@@ -1041,7 +1106,9 @@ def sync_data_json(state_path=DEFAULT_STATE_PATH, log_path=DEFAULT_LOG_PATH, dat
         return False
     with open(data_json_path, "r", encoding="utf-8") as f:
         payload = json.load(f)
-    payload["paper_portfolio"] = load_paper_portfolio_payload(state_path=state_path, log_path=log_path)
+    payload["paper_portfolio"] = load_paper_portfolio_payload(
+        state_path=state_path, log_path=log_path, data_json_path=data_json_path
+    )
     with open(data_json_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
     return True

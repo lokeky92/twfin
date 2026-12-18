@@ -352,6 +352,25 @@ class TestCloudAIManager(unittest.TestCase):
         logs = pp.read_trade_logs(self.log_path)
         self.assertEqual(logs[0]["decision_source"], "web_cloud")
 
+    def test_collect_taiex_series_and_payload(self):
+        with open(self.data_json_path, "r", encoding="utf-8") as f:
+            dj = json.load(f)
+        dj["live_indices"] = [
+            {"index_name": "發行量加權股價指數", "trade_date": "1151209", "close_index": 37900.5},
+            {"index_name": "發行量加權股價指數", "trade_date": "2026-12-10", "close_index": 38880.12},
+            {"index_name": "臺灣50指數", "trade_date": "1151210", "close_index": 25000.0},
+        ]
+        with open(self.data_json_path, "w", encoding="utf-8") as f:
+            json.dump(dj, f, ensure_ascii=False)
+        pp.load_or_init_state(self.state_path, self.log_path)
+        payload = pp.load_paper_portfolio_payload(
+            state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path
+        )
+        self.assertIn("taiex_series", payload)
+        self.assertGreaterEqual(len(payload["taiex_series"]), 2)
+        self.assertIn(["2026-12-09", 37900.5], payload["taiex_series"])
+        self.assertIn(["2026-12-10", 38880.12], payload["taiex_series"])
+
 
 if __name__ == "__main__":
     unittest.main()

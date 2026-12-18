@@ -5,6 +5,230 @@
 
 let CLOUD_PORTFOLIO_WRITE = false;
 let CLOUD_CAP_PROBED = false;
+let PP_MARKET_CHART_SOURCE = 'TAIEX'; // 'TAIEX' | '0050'
+let PP_MARKET_CHART_RANGE = 'ALL';    // '1M' | '3M' | '1Y' | 'ALL'
+let PP_SELECTED_TRADE_DATE = null;
+
+function setPpMarketChartSource(src) {
+  PP_MARKET_CHART_SOURCE = src === '0050' ? '0050' : 'TAIEX';
+  renderPaperPortfolio();
+}
+
+function setPpMarketChartRange(rng) {
+  PP_MARKET_CHART_RANGE = ['1M', '3M', '1Y', 'ALL'].includes(rng) ? rng : 'ALL';
+  renderPaperPortfolio();
+}
+
+function selectPpTradeMarker(dateStr) {
+  PP_SELECTED_TRADE_DATE = dateStr || null;
+  renderPaperPortfolio();
+}
+
+function ppToIsoDate(val) {
+  const s = String(val || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  if (/^\d{7}$/.test(s)) {
+    const y = parseInt(s.slice(0, 3), 10) + 1911;
+    return `${y}-${s.slice(3, 5)}-${s.slice(5, 7)}`;
+  }
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return null;
+}
+
+function ppGetMarketSeries(pp, source, range) {
+  let pts = [];
+  if (source === '0050') {
+    const etfs = (STATE && STATE.etf_center && STATE.etf_center.etfs) || [];
+    const e50 = etfs.find(e => e.etf_code === '0050');
+    const raw = (e50 && e50.live && Array.isArray(e50.live.curve)) ? e50.live.curve : [];
+    pts = raw
+      .map(p => [ppToIsoDate(p[0]), Number(p[1])])
+      .filter(p => p[0] && Number.isFinite(p[1]) && p[1] > 0);
+  } else {
+    const raw = (pp && Array.isArray(pp.taiex_series) && pp.taiex_series.length)
+      ? pp.taiex_series
+      : ((STATE && STATE.live_indices) || [])
+          .filter(r => r.index_name === '發行量加權股價指數')
+          .map(r => [r.trade_date, r.close_index]);
+    const byDate = {};
+    raw.forEach(p => {
+      const d = ppToIsoDate(p[0]);
+      const v = Number(p[1]);
+      if (d && Number.isFinite(v) && v > 0) byDate[d] = v;
+    });
+    pts = Object.keys(byDate).sort().map(d => [d, byDate[d]]);
+  }
+  const limMap = { '1M': 22, '3M': 66, '1Y': 252 };
+  const lim = limMap[range];
+  if (lim && pts.length > lim) pts = pts.slice(-lim);
+  return pts;
+}
+
+function ppGroupTradeLogs(logs) {
+  const byDate = {};
+  (logs || []).forEach(r => {
+    const act = String(r.action || '').toUpperCase();
+    if (act !== 'BUY' && act !== 'SELL') return;
+    const d = ppToIsoDate(r.date);
+    if (!d) return;
+    if (!byDate[d]) {
+      byDate[d] = { date: d, items: [], hasBuy: false, hasSell: false, tickersBuy: [], tickersSell: [], reason: r.reason || '' };
+    }
+    byDate[d].items.push(r);
+    if (act === 'BUY') {
+      byDate[d].hasBuy = true;
+      if (r.ticker && !byDate[d].tickersBuy.includes(r.ticker)) byDate[d].tickersBuy.push(r.ticker);
+    } else {
+      byDate[d].hasSell = true;
+      if (r.ticker && !byDate[d].tickersSell.includes(r.ticker)) byDate[d].tickersSell.push(r.ticker);
+    }
+  });
+  return Object.keys(byDate).sort().map(d => byDate[d]);
+}
+
+function paperPortfolioMarketChart(pp) {
+  const pts = ppGetMarketSeries(pp, PP_MARKET_CHART_SOURCE, PP_MARKET_CHART_RANGE);
+  const groups = ppGroupTradeLogs(pp && pp.logs);
+  if (!pts.length) {
+    return `<div style="padding:16px; border-radius:10px; background:#090e1a; border:1px dashed #334155; color:#94a3b8; font-size:14px;">
+      尚無足夠的「${PP_MARKET_CHART_SOURCE === '0050' ? '0050' : '台股加權指數'}」收盤走勢資料，待排程同步後自動顯示。
+    </div>`;
+  }
+
+  const W = 920, H = 300, PL = 68, PR = 26, PT = 30, PB = 34;
+  const vals = pts.map(p => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-6) { lo *= 0.99; hi *= 1.01; }
+  const pad = (hi - lo) * 0.14;
+  lo -= pad;
+  hi += pad;
+  const n = pts.length;
+  const x = i => PL + (n === 1 ? (W - PL - PR) / 2 : i * (W - PL - PR) / (n - 1));
+  const y = v => PT + (hi - v) * (H - PT - PB) / (hi - lo);
+  const fmtY = v => PP_MARKET_CHART_SOURCE === '0050' ? v.toFixed(1) : Math.round(v).toLocaleString('zh-TW');
+
+  const grid = [0, 1, 2, 3, 4].map(t => {
+    const v = lo + (hi - lo) * t / 4;
+    return `<line x1="${PL}" x2="${W - PR}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="rgba(255,255,255,.08)"/>
+            <text x="${PL - 8}" y="${(y(v) + 4).toFixed(1)}" font-size="11" fill="#9aabc6" text-anchor="end">${fmtY(v)}</text>`;
+  }).join('');
+
+  const linePts = pts.map((p, i) => `${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ');
+  const baseY = (H - PB).toFixed(1);
+  const areaPts = n >= 2
+    ? `${x(0).toFixed(1)},${baseY} ${linePts} ${x(n - 1).toFixed(1)},${baseY}`
+    : '';
+
+  // X 軸均分刻度 (最多 6 個)
+  const tickStep = Math.max(1, Math.ceil(n / 6));
+  const xTicks = [];
+  for (let i = 0; i < n; i += tickStep) xTicks.push(i);
+  if (xTicks[xTicks.length - 1] !== n - 1) xTicks.push(n - 1);
+  const xLabels = xTicks.map(i => {
+    const anchor = i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle');
+    return `<text x="${x(i).toFixed(1)}" y="${H - 10}" font-size="11" fill="#9aabc6" text-anchor="${anchor}">${esc(pts[i][0].slice(5))}</text>`;
+  }).join('');
+
+  // 將買賣點對齊到對應或最接近的圖表日期
+  const firstD = pts[0][0], lastD = pts[n - 1][0];
+  const visibleMarkers = [];
+  groups.forEach(g => {
+    if (g.date < firstD || g.date > lastD) return;
+    let idx = pts.findIndex(p => p[0] === g.date);
+    if (idx === -1) {
+      let bestDist = Infinity;
+      pts.forEach((p, i) => {
+        const dist = Math.abs(Date.parse(p[0]) - Date.parse(g.date));
+        if (dist < bestDist) { bestDist = dist; idx = i; }
+      });
+    }
+    if (idx !== -1) visibleMarkers.push({ group: g, idx, closeVal: pts[idx][1] });
+  });
+
+  if (!PP_SELECTED_TRADE_DATE || !groups.some(g => g.date === PP_SELECTED_TRADE_DATE)) {
+    PP_SELECTED_TRADE_DATE = groups.length ? groups[groups.length - 1].date : null;
+  }
+
+  const markersSvg = visibleMarkers.map((m, mIdx) => {
+    const g = m.group;
+    const cx = x(m.idx);
+    const cy = y(m.closeVal);
+    const isSelected = g.date === PP_SELECTED_TRADE_DATE;
+    const color = (g.hasBuy && g.hasSell) ? '#f59e0b' : (g.hasBuy ? '#10b981' : '#fb7185');
+    const shortTag = (g.hasBuy && g.hasSell)
+      ? `${g.date.slice(5)} 調`
+      : (g.hasBuy ? `${g.date.slice(5)} 買 ${g.tickersBuy.join(',')}` : `${g.date.slice(5)} 賣 ${g.tickersSell.join(',')}`);
+    const tipText = `${g.date} | ${PP_MARKET_CHART_SOURCE === '0050' ? '0050' : '大盤'} ${fmtY(m.closeVal)} | ${g.items.map(it => `${it.action} ${it.ticker} ${it.shares}股`).join('、')}`;
+
+    let shapeSvg = '';
+    if (g.hasBuy && g.hasSell) {
+      shapeSvg = `<polygon points="${cx},${cy - 8} ${cx + 8},${cy} ${cx},${cy + 8} ${cx - 8},${cy}" fill="${color}" stroke="#0b1120" stroke-width="1.8"/>`;
+    } else if (g.hasBuy) {
+      shapeSvg = `<polygon points="${cx},${cy - 8} ${cx - 7.5},${cy + 6} ${cx + 7.5},${cy + 6}" fill="${color}" stroke="#0b1120" stroke-width="1.8"/>`;
+    } else {
+      shapeSvg = `<polygon points="${cx},${cy + 8} ${cx - 7.5},${cy - 6} ${cx + 7.5},${cy - 6}" fill="${color}" stroke="#0b1120" stroke-width="1.8"/>`;
+    }
+
+    const preferAbove = (mIdx % 2 === 0 && cy - 26 > PT) || (cy + 28 >= H - PB);
+    const ly = preferAbove ? Math.max(PT + 10, cy - 16) : Math.min(H - PB - 8, cy + 22);
+    const anchor = cx > W - 150 ? 'end' : (cx < PL + 90 ? 'start' : 'middle');
+
+    return `<g style="cursor:pointer;" onclick="selectPpTradeMarker('${esc(g.date)}')">
+      <title>${esc(tipText)}</title>
+      <line x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${PT}" y2="${H - PB}" stroke="${color}" stroke-opacity="${isSelected ? '0.55' : '0.25'}" stroke-dasharray="3 3"/>
+      ${isSelected ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.7"/>` : ''}
+      ${shapeSvg}
+      <text x="${cx.toFixed(1)}" y="${ly.toFixed(1)}" font-size="11.5" font-weight="700" fill="${color}" text-anchor="${anchor}">${esc(shortTag)}</text>
+    </g>`;
+  }).join('');
+
+  const lastPt = pts[n - 1];
+  const latestMarker = `<circle cx="${x(n - 1).toFixed(1)}" cy="${y(lastPt[1]).toFixed(1)}" r="3.5" fill="#38bdf8"/>`;
+
+  const pillsHtml = groups.length
+    ? `<div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:10px;">
+        <span style="font-size:12.5px; color:#94a3b8;">點選買賣點查看明細：</span>
+        ${groups.slice(-12).reverse().map(g => {
+          const active = g.date === PP_SELECTED_TRADE_DATE;
+          const col = (g.hasBuy && g.hasSell) ? '#f59e0b' : (g.hasBuy ? '#10b981' : '#fb7185');
+          const lbl = `${g.date} ${g.hasBuy ? '買' : ''}${g.hasSell ? '賣' : ''} ${(g.hasBuy ? g.tickersBuy : g.tickersSell).join('/')}`;
+          return `<button type="button" class="btn btn-sm ${active ? '' : 'btn-outline'}" style="${active ? `background:${col}28; border-color:${col}; color:#fff;` : `border-color:${col}66; color:${col};`}" onclick="selectPpTradeMarker('${esc(g.date)}')">${esc(lbl)}</button>`;
+        }).join('')}
+      </div>`
+    : `<div style="margin-top:8px; font-size:13px; color:#94a3b8;">目前尚無買進／賣出成交紀錄，未來執行 BUY 或 SELL 時將自動於走勢圖標出 ▲／▼ 位置。</div>`;
+
+  const selGroup = groups.find(g => g.date === PP_SELECTED_TRADE_DATE);
+  let detailHtml = '';
+  if (selGroup) {
+    const matchedPt = pts.find(p => p[0] === selGroup.date);
+    const levelNote = matchedPt
+      ? `${PP_MARKET_CHART_SOURCE === '0050' ? '0050 收盤' : '加權指數收盤'}：<strong>${fmtY(matchedPt[1])}</strong>`
+      : '該交易日未落於目前顯示區間';
+    const itemsHtml = selGroup.items.map(it =>
+      `<span class="badge" style="background:#0f172a; border:1px solid #334155; margin-right:6px; margin-bottom:4px;">${ppActionBadge(it.action)} <strong>${esc(it.ticker)}</strong> ${esc(it.name || '')} ${Number(it.shares || 0).toLocaleString('zh-TW')}股 @ ${Number(it.price || 0).toFixed(2)}（稅費 ${ppFmtTwd(Number(it.fee || 0) + Number(it.tax || 0))}）</span>`
+    ).join('');
+    detailHtml = `<div style="margin-top:10px; padding:12px 14px; border-radius:10px; background:#090e1a; border:1px solid #1e293b; font-size:13.5px; line-height:1.65;">
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+        <strong>📌 ${esc(selGroup.date)} 交易明細</strong>
+        <span style="color:#7dd3fc;">${levelNote}</span>
+      </div>
+      <div style="margin-bottom:6px;">${itemsHtml}</div>
+      <div style="color:#cbd5e1;"><strong>決策理由：</strong>${esc(selGroup.reason)}</div>
+    </div>`;
+  }
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="大盤走勢與模擬買賣點標記圖" style="max-width:920px; display:block;">
+      ${grid}
+      ${areaPts ? `<polygon points="${areaPts}" fill="rgba(56,189,248,0.10)"/>` : ''}
+      <polyline points="${linePts}" fill="none" stroke="#38bdf8" stroke-width="2.3"/>
+      ${latestMarker}
+      ${markersSvg}
+      ${xLabels}
+    </svg>
+    ${pillsHtml}
+    ${detailHtml}`;
+}
 
 function reloadPaperPortfolioPage() {
   window.location.reload();
@@ -389,6 +613,27 @@ function renderPaperPortfolio() {
         <div style="font-size:24px; font-weight:800; color:#34d399; margin-top:4px;">${ppFmtTwd(tot.total_dividends_twd || 0)}</div>
         <div style="font-size:13px; color:#94a3b8; margin-top:4px;">手續費 ${ppFmtTwd(tot.total_fees_paid_twd || 0)} ｜ 證交稅 ${ppFmtTwd(tot.total_tax_paid_twd || 0)}</div>
       </div>
+    </div>
+
+    <div id="ppMarketChartCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #38bdf8;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div>
+          <div style="font-size:19px; font-weight:800; color:#f8fafc;">🗺️ 大盤走勢與模擬買賣點標記圖</div>
+          <div style="font-size:13px; color:#94a3b8; margin-top:2px;">
+            ▲ 買進（BUY）｜▼ 賣出（SELL）｜◆ 同日買賣調整｜點擊標記可檢視當日進出場價格與理由
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === 'TAIEX' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('TAIEX')">加權指數</button>
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_SOURCE === '0050' ? '' : 'btn-outline'}" onclick="setPpMarketChartSource('0050')">0050</button>
+          <span style="width:1px; height:18px; background:#334155; margin:0 4px;"></span>
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1M')">1月</button>
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '3M' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('3M')">3月</button>
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === '1Y' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('1Y')">1年</button>
+          <button type="button" class="btn btn-sm ${PP_MARKET_CHART_RANGE === 'ALL' ? '' : 'btn-outline'}" onclick="setPpMarketChartRange('ALL')">全部</button>
+        </div>
+      </div>
+      ${paperPortfolioMarketChart(pp)}
     </div>
 
     <div id="ppBriefingCard" class="etf-clean-card" style="margin-bottom:20px; border-left:5px solid #10b981;">
