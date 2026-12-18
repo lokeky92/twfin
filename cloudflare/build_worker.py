@@ -225,6 +225,119 @@ export async function dispatchSync(env, fetchFn = fetch, sleep = (ms) => new Pro
   return { ok: false, status: lastStatus, attempts: DISPATCH_MAX_ATTEMPTS };
 }
 
+const EXCLUDED_PORTFOLIO_TICKERS = new Set(["00406A", "00400A", "00631L"]);
+
+export function validateManualPortfolioPayload(body) {
+  if (!body || typeof body !== "object") {
+    return { ok: false, error: "請求內容必須是 JSON 物件" };
+  }
+  const action = String(body.action || "HOLD").trim().toUpperCase();
+  if (!["HOLD", "BUY", "SELL"].includes(action)) {
+    return { ok: false, error: `不支援的操作動作：${action}` };
+  }
+  const rawReason = String(body.reason || "").replace(/\s+/g, " ").trim();
+  if (!rawReason) {
+    return { ok: false, error: "請輸入 100 字以內的決策理由" };
+  }
+  const reason = rawReason.length > 100 ? rawReason.slice(0, 99) + "…" : rawReason;
+  const tradeDate = String(body.trade_date || "").trim();
+  if (tradeDate && !/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) {
+    return { ok: false, error: `交易日期格式須為 YYYY-MM-DD：${tradeDate}` };
+  }
+  const force = Boolean(body.force);
+
+  let ticker = "";
+  let shares = 0;
+  let price = null;
+  if (action === "BUY" || action === "SELL") {
+    const src = (Array.isArray(body.orders) && body.orders[0] && typeof body.orders[0] === "object")
+      ? body.orders[0]
+      : body;
+    ticker = String(src.ticker || "").trim().toUpperCase();
+    if (!ticker) {
+      return { ok: false, error: `${action} 委託必須指定標的代號` };
+    }
+    if (action === "BUY") {
+      if (EXCLUDED_PORTFOLIO_TICKERS.has(ticker) || ticker.endsWith("A") || ticker.endsWith("L") || ticker.endsWith("R")) {
+        return { ok: false, error: `${ticker} 屬於主動型／Covered Call／槓桿反向 ETF，依長天期策略護欄明確排除` };
+      }
+    }
+    const rawShares = Number(src.shares);
+    if (!Number.isInteger(rawShares) || rawShares <= 0) {
+      return { ok: false, error: `股數必須為正整數：${src.shares}` };
+    }
+    shares = rawShares;
+    if (src.price !== undefined && src.price !== null && String(src.price).trim() !== "") {
+      const px = Number(src.price);
+      if (!Number.isFinite(px) || px <= 0) {
+        return { ok: false, error: `成交價必須大於 0：${src.price}` };
+      }
+      price = px;
+    }
+  }
+
+  return {
+    ok: true,
+    normalized: { trade_date: tradeDate, action, ticker, shares, price, reason, force },
+  };
+}
+
+export async function dispatchPortfolioOrder(
+  env,
+  normalized,
+  fetchFn = fetch,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+) {
+  const token = env.GH_DISPATCH_TOKEN || "";
+  const repo = env.GH_REPO || "";
+  if (!token || !repo) {
+    return { ok: false, skipped: true };
+  }
+  const workflow = env.GH_PORTFOLIO_WORKFLOW || "paper_portfolio_manual.yml";
+  const ref = env.GH_REF || "main";
+  const url = `${GITHUB_API}/repos/${repo}/actions/workflows/${workflow}/dispatches`;
+  const inputs = {
+    trade_date: normalized.trade_date || "",
+    action: normalized.action || "HOLD",
+    ticker: normalized.ticker || "",
+    shares: normalized.shares ? String(normalized.shares) : "",
+    price: normalized.price != null ? String(normalized.price) : "",
+    reason: normalized.reason || "",
+    force: normalized.force ? "true" : "false",
+  };
+  const init = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "twfin-portfolio-dispatcher",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ref, inputs }),
+  };
+  let lastStatus = 0;
+  for (let attempt = 1; attempt <= DISPATCH_MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetchFn(url, init);
+      lastStatus = res.status;
+      if (res.status === 204) {
+        console.log(`dispatchPortfolioOrder ok (attempt ${attempt})`);
+        return { ok: true, attempts: attempt };
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        console.error(`dispatchPortfolioOrder rejected with HTTP ${res.status}`);
+        return { ok: false, status: res.status, attempts: attempt };
+      }
+    } catch (err) {
+      lastStatus = 0;
+      console.error(`dispatchPortfolioOrder network error on attempt ${attempt}: ${err && err.message}`);
+    }
+    if (attempt < DISPATCH_MAX_ATTEMPTS) await sleep(2000 * attempt);
+  }
+  return { ok: false, status: lastStatus, attempts: DISPATCH_MAX_ATTEMPTS };
+}
+
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
@@ -302,6 +415,71 @@ export default {
         status: 401,
         headers: { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" },
       });
+    }
+
+    if (url.pathname === "/api/capabilities" && request.method === "GET") {
+      return new Response(
+        JSON.stringify({
+          mode: "cloudflare",
+          paper_portfolio_write: Boolean((env.GH_DISPATCH_TOKEN || "") && (env.GH_REPO || "")),
+          async_dispatch: true,
+        }),
+        {
+          status: 200,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+        }
+      );
+    }
+
+    if (url.pathname === "/api/paper_portfolio/decision" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const checked = validateManualPortfolioPayload(body);
+      if (!checked.ok) {
+        return new Response(
+          JSON.stringify({ status: "error", message: checked.error }),
+          {
+            status: 400,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      const dispatched = await dispatchPortfolioOrder(env, checked.normalized);
+      if (dispatched.skipped) {
+        return new Response(
+          JSON.stringify({
+            status: "error",
+            message: "Cloudflare Worker 尚未設定 GH_DISPATCH_TOKEN 或 GH_REPO，無法遠端記帳。",
+          }),
+          {
+            status: 503,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      if (!dispatched.ok) {
+        return new Response(
+          JSON.stringify({
+            status: "error",
+            message: `GitHub Actions 觸發失敗 (HTTP ${dispatched.status || 0})，請檢查 GH_DISPATCH_TOKEN 權限（需含 Actions: Read and write）。`,
+          }),
+          {
+            status: 502,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: "accepted",
+          async: true,
+          message: "已送出至 GitHub Actions 記帳排程！約 40～90 秒完成帳本寫入並自動重新部署 Cloudflare，屆時重新整理頁面即可看到最新帳本。",
+          decision: checked.normalized,
+        }),
+        {
+          status: 202,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+        }
+      );
     }
 
     if (url.pathname.startsWith("/api/")) {

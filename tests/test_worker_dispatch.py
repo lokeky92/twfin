@@ -216,5 +216,136 @@ class TestWranglerConfig(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)^\s*GH_DISPATCH_TOKEN\s*=")   # 機密不可寫進版本控制的檔案
 
 
+DRIVER_PORTFOLIO = r"""
+import { timingSafeEqual } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+if (!globalThis.crypto.subtle.timingSafeEqual) {
+  globalThis.crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
+}
+const mod = await import(pathToFileURL(process.argv[2]).href);
+const { validateManualPortfolioPayload, dispatchPortfolioOrder } = mod;
+
+const out = {};
+out.badBlacklist = validateManualPortfolioPayload({ action: 'BUY', ticker: '00406A', shares: 1000, reason: 'test' });
+out.badShares = validateManualPortfolioPayload({ action: 'BUY', ticker: '0050', shares: 1.5, reason: 'test' });
+out.badReason = validateManualPortfolioPayload({ action: 'HOLD', reason: '   ' });
+out.goodBuy = validateManualPortfolioPayload({
+  trade_date: '2026-12-18',
+  action: 'BUY',
+  orders: [{ action: 'BUY', ticker: '0050', shares: 1000 }],
+  reason: '長天期分批買進',
+  force: true,
+});
+
+// dispatchPortfolioOrder 請求內容與重試
+const calls = [];
+const mockFetch = async (url, init) => {
+  calls.push({ url, init });
+  return { status: 204 };
+};
+const env = {
+  ACCESS_PASSCODE: 'pass123',
+  COOKIE_SECRET: 'cookie-secret-xyz',
+  GH_DISPATCH_TOKEN: 'SECRET-PORT-TOKEN',
+  GH_REPO: 'owner/repo',
+};
+out.dispatchRes = await dispatchPortfolioOrder(env, out.goodBuy.normalized, mockFetch, async () => {});
+out.dispatchCall = calls[0] ? { url: calls[0].url, body: JSON.parse(calls[0].init.body) } : null;
+
+// fetch() 路由驗證：未登入回 401，登入後 /api/capabilities 回 200，/api/paper_portfolio/decision 攔截與 202
+const unauthCaps = await mod.default.fetch(new Request('https://example.com/api/capabilities'), env);
+out.unauthCapsStatus = unauthCaps.status;
+const unauthPost = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/decision', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ action: 'HOLD', reason: 'test' }),
+}), env);
+out.unauthPostStatus = unauthPost.status;
+
+const loginRes = await mod.default.fetch(new Request('https://example.com/__auth', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ passcode: 'pass123' }),
+}), env);
+const setCookie = loginRes.headers.get('Set-Cookie') || '';
+const cookiePair = setCookie.split(';')[0];
+
+const capsRes = await mod.default.fetch(new Request('https://example.com/api/capabilities', {
+  headers: { Cookie: cookiePair },
+}), env);
+out.capsStatus = capsRes.status;
+out.capsBody = await capsRes.json();
+
+const blkRes = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/decision', {
+  method: 'POST',
+  headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ action: 'BUY', ticker: '00406A', shares: 1000, reason: '黑名單' }),
+}), env);
+out.blkStatus = blkRes.status;
+out.blkBody = await blkRes.json();
+
+const origFetch = globalThis.fetch;
+globalThis.fetch = mockFetch;
+try {
+  const okRes = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/decision', {
+    method: 'POST',
+    headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'HOLD', reason: '長天期續抱' }),
+  }), env);
+  out.okStatus = okRes.status;
+  out.okBody = await okRes.json();
+} finally {
+  globalThis.fetch = origFetch;
+}
+console.log(JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node 未安裝，略過 Worker 模擬投組測試")
+class TestWorkerPortfolioRoutes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="twfin_worker_pp_")
+        worker = _render_worker(cls.tmp)
+        driver = os.path.join(cls.tmp, "driver_pp.mjs")
+        with open(driver, "w", encoding="utf-8") as f:
+            f.write(DRIVER_PORTFOLIO)
+        r = subprocess.run(["node", driver, worker], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if r.returncode != 0:
+            raise AssertionError("node 執行失敗：" + r.stderr)
+        cls.o = json.loads(r.stdout.strip().splitlines()[-1])
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_payload_validation(self):
+        self.assertFalse(self.o["badBlacklist"]["ok"])
+        self.assertIn("00406A", self.o["badBlacklist"]["error"])
+        self.assertFalse(self.o["badShares"]["ok"])
+        self.assertFalse(self.o["badReason"]["ok"])
+        self.assertTrue(self.o["goodBuy"]["ok"])
+        self.assertEqual(self.o["goodBuy"]["normalized"]["ticker"], "0050")
+
+    def test_dispatch_portfolio_order(self):
+        self.assertTrue(self.o["dispatchRes"]["ok"])
+        self.assertIn("/workflows/paper_portfolio_manual.yml/dispatches", self.o["dispatchCall"]["url"])
+        inputs = self.o["dispatchCall"]["body"]["inputs"]
+        self.assertEqual(inputs["action"], "BUY")
+        self.assertEqual(inputs["ticker"], "0050")
+        self.assertEqual(inputs["shares"], "1000")
+        self.assertEqual(inputs["force"], "true")
+
+    def test_auth_capabilities_and_order_routes(self):
+        self.assertEqual(self.o["unauthCapsStatus"], 401)
+        self.assertEqual(self.o["unauthPostStatus"], 401)
+        self.assertEqual(self.o["capsStatus"], 200)
+        self.assertTrue(self.o["capsBody"]["paper_portfolio_write"])
+        self.assertEqual(self.o["blkStatus"], 400)
+        self.assertIn("00406A", self.o["blkBody"]["message"])
+        self.assertEqual(self.o["okStatus"], 202)
+        self.assertEqual(self.o["okBody"]["status"], "accepted")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -260,6 +260,42 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn("paper_portfolio", updated)
         self.assertEqual(updated["paper_portfolio"]["state"]["cash_twd"], 1_000_000.0)
 
+    def test_decision_from_env_and_apply_env(self):
+        dec, force = pp.decision_from_env({
+            "INPUT_TRADE_DATE": "2026-12-10",
+            "INPUT_ACTION": "BUY",
+            "INPUT_TICKER": "0050",
+            "INPUT_SHARES": "500",
+            "INPUT_REASON": "環境變數手動買進測試",
+            "INPUT_FORCE": "true",
+        })
+        self.assertTrue(force)
+        self.assertEqual(dec["orders"][0], {"action": "BUY", "ticker": "0050", "shares": 500})
+
+        with self.assertRaises(pp.InvalidDecisionError):
+            pp.decision_from_env({"INPUT_ACTION": "BUY", "INPUT_TICKER": "0050", "INPUT_SHARES": "abc", "INPUT_REASON": "bad"})
+
+        # 執行 CLI --apply-env 寫入暫存檔
+        import subprocess
+        env = dict(os.environ)
+        env.update({
+            "INPUT_TRADE_DATE": "2026-12-10",
+            "INPUT_ACTION": "HOLD",
+            "INPUT_REASON": "CLI apply-env 續抱驗證",
+            "INPUT_FORCE": "false",
+        })
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "backend", "paper_portfolio.py"),
+             "--apply-env", "--source", "web_cloud",
+             "--state-path", self.state_path, "--log-path", self.log_path],
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout)
+        self.assertEqual(res["action"], "HOLD")
+        logs = pp.read_trade_logs(self.log_path)
+        self.assertEqual(logs[0]["decision_source"], "web_cloud")
+
 
 if __name__ == "__main__":
     unittest.main()

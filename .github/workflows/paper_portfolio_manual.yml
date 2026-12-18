@@ -1,0 +1,101 @@
+name: Paper Portfolio Manual Order
+
+on:
+  workflow_dispatch:
+    inputs:
+      trade_date:
+        description: "交易日期 (YYYY-MM-DD，留空則套用最新官方資料日)"
+        required: false
+        default: ""
+        type: string
+      action:
+        description: "操作動作"
+        required: true
+        default: "HOLD"
+        type: choice
+        options:
+          - HOLD
+          - BUY
+          - SELL
+      ticker:
+        description: "標的代號 (例如 0050、2330；HOLD 可留空)"
+        required: false
+        default: ""
+        type: string
+      shares:
+        description: "股數 (正整數；HOLD 可留空)"
+        required: false
+        default: ""
+        type: string
+      price:
+        description: "成交價 (留空自動套用官方收盤價)"
+        required: false
+        default: ""
+        type: string
+      reason:
+        description: "決策理由 (100 字以內)"
+        required: true
+        type: string
+      force:
+        description: "允許同日追加／覆寫決策"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+# 與每日資料同步排程共用同一 concurrency group，避免互相覆蓋帳本與 data.json
+concurrency:
+  group: twfin-data-sync
+  cancel-in-progress: false
+
+jobs:
+  apply-order:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Restore latest SQLite database if available
+        run: |
+          mkdir -p data
+          gh release download data-latest --pattern "twfin_intelligence.db" --dir data --clobber || echo "No release DB found; fallback to docs/data.json."
+
+      - name: Apply manual portfolio decision with hard guardrails
+        env:
+          INPUT_TRADE_DATE: ${{ inputs.trade_date }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_TICKER: ${{ inputs.ticker }}
+          INPUT_SHARES: ${{ inputs.shares }}
+          INPUT_PRICE: ${{ inputs.price }}
+          INPUT_REASON: ${{ inputs.reason }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: python backend/paper_portfolio.py --apply-env --source web_cloud
+
+      - name: Commit and push updated ledger and dashboard data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add portfolio_state.json trade_log.csv docs/data.json
+          if git diff --staged --quiet; then
+            echo "No portfolio changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(portfolio): manual web order (${{ inputs.action }})"
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error title=git push failed::Unable to push portfolio update after 3 attempts"
+          exit 1

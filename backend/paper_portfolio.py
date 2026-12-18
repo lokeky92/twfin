@@ -1047,6 +1047,50 @@ def sync_data_json(state_path=DEFAULT_STATE_PATH, log_path=DEFAULT_LOG_PATH, dat
     return True
 
 
+def decision_from_env(env=None):
+    """從環境變數（INPUT_*）組裝單筆手動決策，供 GitHub Actions 安全接收 workflow_dispatch 參數。"""
+    e = os.environ if env is None else env
+    action = str(e.get("INPUT_ACTION") or "HOLD").strip().upper()
+    if action not in ("HOLD", "BUY", "SELL"):
+        raise InvalidDecisionError(f"不支援的 action：{action!r}")
+
+    trade_date = str(e.get("INPUT_TRADE_DATE") or "").strip()
+    reason = str(e.get("INPUT_REASON") or "").strip()
+    force = str(e.get("INPUT_FORCE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+    orders = []
+    if action in ("BUY", "SELL"):
+        ticker = str(e.get("INPUT_TICKER") or "").strip().upper()
+        if not ticker:
+            raise InvalidDecisionError(f"{action} 委託必須指定標的代號")
+        shares_raw = str(e.get("INPUT_SHARES") or "").strip()
+        try:
+            shares_float = float(shares_raw)
+            shares = int(shares_float)
+        except ValueError as exc:
+            raise InvalidDecisionError(f"股數必須為正整數：{shares_raw!r}") from exc
+        if shares <= 0 or shares != shares_float:
+            raise InvalidDecisionError(f"股數必須為正整數：{shares_raw!r}")
+        order = {"action": action, "ticker": ticker, "shares": shares}
+        price_raw = str(e.get("INPUT_PRICE") or "").strip()
+        if price_raw:
+            try:
+                px = float(price_raw)
+            except ValueError as exc:
+                raise InvalidDecisionError(f"成交價格式無效：{price_raw!r}") from exc
+            if px <= 0:
+                raise InvalidDecisionError(f"成交價必須大於 0：{price_raw!r}")
+            order["price"] = px
+        orders.append(order)
+
+    return {
+        "trade_date": trade_date,
+        "action": action,
+        "orders": orders,
+        "reason": reason,
+    }, force
+
+
 # ---------------------------------------------------------------------------
 # CLI 介面
 # ---------------------------------------------------------------------------
@@ -1056,9 +1100,10 @@ def main(argv=None):
     ap.add_argument("--prepare-brief", action="store_true", help="執行除息與淨值對帳，並輸出今日市場與持倉摘要 JSON")
     ap.add_argument("--mark-to-market", action="store_true", help="僅依最新市場資料更新除息與淨值")
     ap.add_argument("--apply-decision", metavar="PATH_OR_JSON", help="套用決策 JSON 檔案或 JSON 字串並寫入帳本與日誌")
+    ap.add_argument("--apply-env", action="store_true", help="由環境變數 INPUT_* 讀取決策並寫入帳本與 docs/data.json")
     ap.add_argument("--summary", action="store_true", help="輸出目前模擬投組簡報 Markdown")
     ap.add_argument("--sync-data-json", action="store_true", help="僅更新 docs/data.json 內的 paper_portfolio 欄位")
-    ap.add_argument("--source", default="ai_local", help="決策來源標記 (ai_local / ai_cloud / manual)")
+    ap.add_argument("--source", default=None, help="決策來源標記 (ai_local / ai_cloud / web_cloud / manual)")
     ap.add_argument("--force", action="store_true", help="允許同日重複覆寫決策")
     ap.add_argument("--out", metavar="PATH", help="搭配 --prepare-brief 將摘要 JSON 寫入指定檔案")
     ap.add_argument("--state-path", default=DEFAULT_STATE_PATH)
@@ -1110,10 +1155,48 @@ def main(argv=None):
             names_by_ticker=snap["names"],
             leveraged_set=snap["leveraged_codes"],
             force=args.force,
-            decision_source=args.source,
+            decision_source=args.source or "ai_local",
         )
         save_state(new_state, args.state_path)
         append_trade_logs(rows, args.log_path)
+        print(json.dumps({
+            "status": "ok",
+            "date": new_state["last_decision_date"],
+            "action": new_state["last_action"],
+            "total_nav_twd": new_state["totals"]["total_nav_twd"],
+            "cum_return_pct": new_state["totals"]["cum_return_pct"],
+            "benchmark_0050_nav": new_state["benchmark_0050"]["nav_twd"],
+            "alpha_vs_0050_pct": new_state["totals"]["alpha_vs_0050_pct"],
+            "rows_written": len(rows),
+        }, ensure_ascii=False))
+        return
+
+    if args.apply_env:
+        res = mark_to_market_from_db(state_path=args.state_path, log_path=args.log_path)
+        snap = res["snapshot"]
+        decision, env_force = decision_from_env()
+        if not decision.get("trade_date"):
+            decision["trade_date"] = snap["as_of_date"]
+        new_state, rows = validate_and_apply_decision(
+            res["state"],
+            decision,
+            prices_by_ticker=snap["prices"],
+            names_by_ticker=snap["names"],
+            leveraged_set=snap["leveraged_codes"],
+            force=(env_force or args.force),
+            decision_source=args.source or "web_cloud",
+        )
+        if not decision.get("briefing_md"):
+            new_state["last_briefing_md"] = format_briefing_markdown(new_state)
+        save_state(new_state, args.state_path)
+        append_trade_logs(rows, args.log_path)
+        if args.state_path == DEFAULT_STATE_PATH:
+            sync_data_json(state_path=args.state_path, log_path=args.log_path)
+        summary_md = new_state.get("last_briefing_md") or format_briefing_markdown(new_state)
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as sf:
+                sf.write("\n" + summary_md + "\n")
         print(json.dumps({
             "status": "ok",
             "date": new_state["last_decision_date"],

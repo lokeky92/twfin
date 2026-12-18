@@ -8725,6 +8725,31 @@ function renderEtfForward() {
    資料來源：STATE.paper_portfolio (由 backend/paper_portfolio.py 讀取 portfolio_state.json 與 trade_log.csv)
    ========================================================================= */
 
+let CLOUD_PORTFOLIO_WRITE = false;
+let CLOUD_CAP_PROBED = false;
+
+function reloadPaperPortfolioPage() {
+  window.location.reload();
+}
+
+async function probeCloudPortfolioCapability() {
+  if (CLOUD_CAP_PROBED) return;
+  if (typeof API_MODE === 'undefined' || API_MODE !== 'snapshot') return;
+  if (typeof location !== 'undefined' && location.protocol === 'file:') return;
+  CLOUD_CAP_PROBED = true;
+  try {
+    const res = await fetch('/api/capabilities', { cache: 'no-store' });
+    if (!res.ok) return;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('json')) return;
+    const data = await res.json();
+    if (data && data.paper_portfolio_write === true) {
+      CLOUD_PORTFOLIO_WRITE = true;
+      renderPaperPortfolio();
+    }
+  } catch (e) {}
+}
+
 function ppFmtTwd(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return 'N/A';
   return 'NT$ ' + Math.round(Number(val)).toLocaleString('zh-TW');
@@ -8934,6 +8959,17 @@ async function submitPaperPortfolioOrder() {
       force,
     });
     const data = await res.json();
+    if (res.status === 202 || data.status === 'accepted') {
+      if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.style.background = 'rgba(16,185,129,0.14)';
+        statusEl.style.border = '1px solid rgba(52,211,153,0.45)';
+        statusEl.style.color = '#6ee7b7';
+        statusEl.innerHTML = `${esc(data.message || '已送出至 GitHub Actions 記帳排程！')} `
+          + `<button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="reloadPaperPortfolioPage()">🔄 重新整理頁面</button>`;
+      }
+      return;
+    }
     if (!res.ok || data.status !== 'ok') {
       setMsg(false, '❌ 寫入失敗：' + (data.message || ('HTTP ' + res.status)));
       return;
@@ -8950,16 +8986,18 @@ async function submitPaperPortfolioOrder() {
       stBox.textContent = `✅ 已更新模擬帳本：${data.decision.date} ${data.decision.action}（寫入 ${data.decision.rows_written} 筆操作日誌）`;
     }
   } catch (err) {
-    setMsg(false, '❌ 無法連線至本機伺服器：' + (err && err.message ? err.message : err));
+    setMsg(false, '❌ 無法連線至伺服器：' + (err && err.message ? err.message : err));
   } finally {
     const b = document.getElementById('ppFormSubmitBtn');
-    if (b) b.disabled = false;
+    const canWriteNow = (typeof API_MODE !== 'undefined' && API_MODE === 'live') || CLOUD_PORTFOLIO_WRITE;
+    if (b) b.disabled = !canWriteNow;
   }
 }
 
 function renderPaperPortfolio() {
   const box = document.getElementById('paperPortfolioContainer');
   if (!box) return;
+  probeCloudPortfolioCapability();
   const pp = STATE && STATE.paper_portfolio;
   if (!pp || !pp.state) {
     box.innerHTML = '<div class="etf-clean-card">目前尚無模擬投資組合資料，請先執行初始化或盤後排程。</div>';
@@ -8976,6 +9014,21 @@ function renderPaperPortfolio() {
   const cashPct = nav > 0 ? (cash / nav) * 100 : 100;
   const bNav = Number(bench.nav_twd || cap);
   const isLiveApi = (typeof API_MODE !== 'undefined' && API_MODE === 'live');
+  const canWrite = isLiveApi || CLOUD_PORTFOLIO_WRITE;
+  const modeBadgeHtml = isLiveApi
+    ? '<span class="badge badge-grade-A">本機 API 已連線・即時寫入</span>'
+    : (CLOUD_PORTFOLIO_WRITE
+      ? '<span class="badge badge-grade-A">☁️ Cloudflare 雲端記帳已啟用（背景寫回並重部署）</span>'
+      : '<span class="badge badge-grade-C">雲端純靜態模式・唯讀檢視</span>');
+  const modeCalloutHtml = isLiveApi
+    ? ''
+    : (CLOUD_PORTFOLIO_WRITE
+      ? `<div class="callout" style="margin-bottom:12px; --callout-col:#10b981; font-size:13.5px;">
+          ☁️ 已連線 Cloudflare Worker 雲端記帳：送出後會透過 GitHub Actions 執行硬性風控與寫入帳本，約 40～90 秒自動重新部署 Cloudflare 網頁（重整後即可看到新紀錄）。
+        </div>`
+      : `<div class="callout" style="margin-bottom:12px; --callout-col:#38bdf8; font-size:13.5px;">
+          ℹ️ 目前為雲端唯讀檢視模式：帳本由每日盤後排程自動更新；若要在網頁手動下單記帳，請於本機啟動 <code>python backend/server.py</code> 或於 Cloudflare Worker 設定 <code>GH_DISPATCH_TOKEN</code>。
+        </div>`);
   const catalog = ppTickerCatalog();
   const coreList = (st.policy && st.policy.core_universe) || ['0050', '006208', '0052', '2330', '0056', '00878', '00919', '00713', '00891'];
   const tickerOptions = coreList.map(code => {
@@ -9101,19 +9154,15 @@ function renderPaperPortfolio() {
           <div style="font-size:18px; font-weight:800; color:#f8fafc;">✍️ 網頁手動記帳（BUY / SELL / HOLD）</div>
           <div style="font-size:13.5px; color:#94a3b8;">寫入前皆會經過後端硬性風控護欄檢查（排除 00406A 等黑名單、不可買超現金、不可賣超庫存）。</div>
         </div>
-        ${isLiveApi
-          ? '<span class="badge badge-grade-A">本機 API 已連線・可寫入帳本</span>'
-          : '<span class="badge badge-grade-C">雲端純靜態模式・唯讀檢視</span>'}
+        ${modeBadgeHtml}
       </div>
-      ${isLiveApi ? '' : `<div class="callout" style="margin-bottom:12px; --callout-col:#38bdf8; font-size:13.5px;">
-        ℹ️ 目前為雲端唯讀檢視模式（GitHub Pages / Cloudflare 靜態快照無後端寫入 API）：帳本由每日盤後排程自動更新；若要在網頁手動下單記帳，請於本機啟動 <code>python backend/server.py</code> 開啟。
-      </div>`}
+      ${modeCalloutHtml}
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:10px;">
         <label style="font-size:13.5px; color:#cbd5e1;">交易日期
-          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" style="width:100%; margin-top:4px; padding:7px 10px;" ${isLiveApi ? '' : 'disabled'} />
+          <input id="ppFormDate" type="date" value="${esc(tot.as_of_date || '')}" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'} />
         </label>
         <label style="font-size:13.5px; color:#cbd5e1;">操作動作
-          <select id="ppFormAction" onchange="onPpActionChange()" style="width:100%; margin-top:4px; padding:7px 10px;" ${isLiveApi ? '' : 'disabled'}>
+          <select id="ppFormAction" onchange="onPpActionChange()" style="width:100%; margin-top:4px; padding:7px 10px;" ${canWrite ? '' : 'disabled'}>
             <option value="HOLD">HOLD（續抱觀望）</option>
             <option value="BUY">BUY（買進）</option>
             <option value="SELL">SELL（賣出）</option>
@@ -9138,7 +9187,7 @@ function renderPaperPortfolio() {
       </div>
       <div style="margin-bottom:10px;">
         <label style="font-size:13.5px; color:#cbd5e1; display:block;">決策理由（100 字以內，寫入 trade_log.csv）
-          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" style="width:100%; margin-top:4px; padding:8px 10px;" ${isLiveApi ? '' : 'disabled'} />
+          <input id="ppFormReason" type="text" maxlength="100" placeholder="例如：美債殖利率回落，長天期分批加碼 0050 核心部位" style="width:100%; margin-top:4px; padding:8px 10px;" ${canWrite ? '' : 'disabled'} />
         </label>
       </div>
       <div id="ppOrderPreviewBox" style="font-size:13.5px; color:#94a3b8; background:#090e1a; padding:10px 12px; border-radius:8px; margin-bottom:10px;">
@@ -9146,10 +9195,10 @@ function renderPaperPortfolio() {
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <label style="font-size:13px; color:#cbd5e1; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-          <input id="ppFormForce" type="checkbox" ${isLiveApi ? '' : 'disabled'} />
+          <input id="ppFormForce" type="checkbox" ${canWrite ? '' : 'disabled'} />
           允許同日追加／覆寫決策紀錄（force）
         </label>
-        <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${isLiveApi ? '' : 'disabled'}>✍️ 寫入模擬帳本</button>
+        <button id="ppFormSubmitBtn" class="btn" onclick="submitPaperPortfolioOrder()" ${canWrite ? '' : 'disabled'}>✍️ 寫入模擬帳本</button>
       </div>
       <div id="ppFormStatus" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13.5px;"></div>
     </div>
