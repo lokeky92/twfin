@@ -35,6 +35,8 @@ from paper_portfolio import (  # noqa: E402
     validate_and_apply_decision,
 )
 
+from paper_portfolio_rules import evaluate_rule_based_decision  # noqa: E402
+
 GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
 DEFAULT_MODEL_CHAIN = ("openai/gpt-4.1", "openai/gpt-4o-mini", "openai/gpt-4o")
 RSS_FEEDS = (
@@ -222,6 +224,18 @@ def _resolve_model_chain(models=None):
     return DEFAULT_MODEL_CHAIN
 
 
+def has_external_llm_config(env=None):
+    """僅在使用者明確設定外部相容 LLM 端點或金鑰時回傳 True（裸 GITHUB_TOKEN 因 GitHub Models 已停用而不啟用）。"""
+    e = os.environ if env is None else env
+    if str(e.get("GITHUB_MODELS_TOKEN") or "").strip():
+        return True
+    if str(e.get("OPENAI_API_KEY") or "").strip():
+        return True
+    if str(e.get("TWFIN_AI_BASE_URL") or "").strip() and resolve_ai_token(env=e):
+        return True
+    return False
+
+
 def call_github_models_api(prompt, token, models=None, endpoint=None, timeout=60, opener=None):
     """
     呼叫 GitHub Models / OpenAI 相容端點，支援遇 429/404/413/5xx 自動切換備援模型。
@@ -255,10 +269,17 @@ def call_github_models_api(prompt, token, models=None, endpoint=None, timeout=60
         try:
             if opener is not None:
                 raw = opener(req, timeout)
+                status_code, content_type = 200, "application/json"
             else:
                 with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                    raw = resp.read().decode("utf-8")
-            data = json.loads(raw)
+                    status_code = getattr(resp, "status", 200)
+                    content_type = resp.headers.get("Content-Type", "")
+                    raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError as je:
+                snippet = repr((raw or "")[:80])
+                raise ValueError(f"非 JSON 回應 (HTTP {status_code}, {content_type}): {snippet}") from je
             choices = data.get("choices") or []
             if not choices:
                 raise ValueError(f"模型 {model_name} 未回傳 choices")
@@ -371,8 +392,110 @@ def run_daily_ai_manager(
         return {"status": "failed_safe", "error": f"{type(exc).__name__}: {exc}"}
 
 
+def run_daily_portfolio_manager(
+    conn=None,
+    state_path=DEFAULT_STATE_PATH,
+    log_path=DEFAULT_LOG_PATH,
+    data_json_path=DEFAULT_DATA_JSON_PATH,
+    api_key=None,
+    ai_caller=None,
+    news_fetcher=None,
+):
+    """
+    執行每日雲端模擬投資組合經理（預設使用零金鑰確定性量化紀律引擎 `rule_engine_v1`）。
+    若使用者明確設定外部 LLM（`OPENAI_API_KEY` / `GITHUB_MODELS_TOKEN` / `TWFIN_AI_BASE_URL`），
+    則優先嘗試外部 AI，失敗時自動安全退回量化紀律引擎，確保每日決策不中斷且必附明確買賣理由。
+    """
+    if os.environ.get("TWFIN_ENABLE_CLOUD_AI", "1").strip() == "0":
+        mtm = mark_to_market_from_db(conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path)
+        return {"status": "disabled", "as_of_date": mtm["snapshot"]["as_of_date"]}
+
+    brief = prepare_brief_payload(
+        conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path
+    )
+    if brief.get("already_decided_today"):
+        return {"status": "already_decided", "as_of_date": brief["as_of_date"]}
+
+    fetcher = news_fetcher or fetch_financial_news_rss
+    try:
+        headlines = fetcher()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("新聞頭條抓取失敗（不影響量化決策）：%s: %s", type(exc).__name__, exc)
+        headlines = []
+
+    decision = None
+    used_model = "rule_engine_v1"
+    decision_source = "rule_cloud"
+
+    should_try_llm = (ai_caller is not None) or has_external_llm_config()
+    if should_try_llm:
+        token = resolve_ai_token(api_key=api_key)
+        if token or ai_caller is not None:
+            caller = ai_caller or call_github_models_api
+            try:
+                prompt = build_manager_prompt(brief, news_headlines=headlines)
+                called = caller(prompt, token)
+                raw_text, llm_model = (called[0], called[1]) if isinstance(called, tuple) else (called, "custom")
+                candidate = extract_json_object(raw_text)
+                if not candidate.get("trade_date"):
+                    candidate["trade_date"] = brief["as_of_date"]
+                decision = candidate
+                used_model = llm_model
+                decision_source = "ai_cloud"
+            except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
+                logger.warning("外部 LLM 決策失敗，自動切換確定性量化紀律引擎：%s: %s", type(exc).__name__, exc)
+
+    def _apply_decision(dec, model_name, src_name):
+        res = mark_to_market_from_db(
+            conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path
+        )
+        snap = res["snapshot"]
+        new_state, rows = validate_and_apply_decision(
+            res["state"],
+            dec,
+            prices_by_ticker=snap["prices"],
+            names_by_ticker=snap["names"],
+            leveraged_set=snap["leveraged_codes"],
+            force=False,
+            decision_source=src_name,
+        )
+        save_state(new_state, state_path)
+        append_trade_logs(rows, log_path)
+        if state_path == DEFAULT_STATE_PATH:
+            sync_data_json(state_path=state_path, log_path=log_path, data_json_path=data_json_path)
+        briefing_md = new_state.get("last_briefing_md") or format_briefing_markdown(new_state)
+        _write_step_summary(briefing_md)
+        trade_rows = [r for r in rows if r.get("action") in ("BUY", "SELL")]
+        return {
+            "status": "applied",
+            "model": model_name,
+            "decision_source": src_name,
+            "news_count": len(headlines or []),
+            "as_of_date": new_state["last_decision_date"],
+            "action": new_state["last_action"],
+            "orders_count": len(trade_rows),
+            "reason": new_state.get("last_reason", ""),
+            "total_nav_twd": new_state["totals"]["total_nav_twd"],
+            "alpha_vs_0050_pct": new_state["totals"]["alpha_vs_0050_pct"],
+            "rows_written": len(rows),
+        }
+
+    if decision is not None:
+        try:
+            return _apply_decision(decision, used_model, decision_source)
+        except PortfolioError as exc:
+            logger.warning("外部 LLM 決策未通過風控護欄 (%s)，改用確定性量化紀律引擎", exc)
+
+    try:
+        rule_dec = evaluate_rule_based_decision(brief, news_headlines=headlines)
+        return _apply_decision(rule_dec, "rule_engine_v1", "rule_cloud")
+    except (PortfolioError, ValueError, RuntimeError) as exc:
+        logger.warning("量化紀律引擎執行失敗（已安全略過，保留原帳本）：%s: %s", type(exc).__name__, exc)
+        return {"status": "failed_safe", "error": f"{type(exc).__name__}: {exc}"}
+
+
 def main():
-    res = run_daily_ai_manager()
+    res = run_daily_portfolio_manager()
     print(json.dumps(res, ensure_ascii=False))
 
 

@@ -492,7 +492,8 @@ def validate_and_apply_decision(
         act = str(od.get("action") or "").strip().upper()
         if act == "HOLD":
             continue
-        row = _execute_single_order(s, od, trade_date, prices_by_ticker, names, lev_set, decision_source, reason)
+        order_reason = truncate_reason(od.get("reason")) if od.get("reason") else reason
+        row = _execute_single_order(s, od, trade_date, prices_by_ticker, names, lev_set, decision_source, order_reason)
         log_rows.append(row)
         executed_actions.append(row["action"])
 
@@ -615,9 +616,16 @@ def prepare_brief_payload(
     res = mark_to_market_from_db(conn=conn, state_path=state_path, log_path=log_path, data_json_path=data_json_path)
     snap = res["snapshot"]
     state = res["state"]
+    trade_dates = [
+        to_iso_date(r.get("date"))
+        for r in read_trade_logs(log_path)
+        if str(r.get("action") or "").upper() in ("BUY", "SELL") and to_iso_date(r.get("date"))
+    ]
+    last_trade_date = max(trade_dates) if trade_dates else None
     return {
         "as_of_date": snap["as_of_date"],
         "already_decided_today": state.get("last_decision_date") == snap["as_of_date"],
+        "last_trade_date": last_trade_date,
         "dividends_applied_today": res["dividends_applied"],
         "portfolio": {
             "initial_capital_twd": state["initial_capital_twd"],

@@ -416,6 +416,160 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn("PENDING_DIVIDEND_REINVEST", codes)
         self.assertIn("LOW_CASH_BUFFER", codes)
 
+    def test_per_order_distinct_reasons_in_trade_log(self):
+        state = pp.create_initial_state()
+        decision = {
+            "trade_date": "2026-12-18",
+            "action": "REBALANCE",
+            "orders": [
+                {"action": "BUY", "ticker": "0050", "shares": 1000, "price": 90.0, "reason": "補強市值型核心底倉"},
+                {"action": "BUY", "ticker": "00713", "shares": 1000, "price": 59.1, "reason": "建立高息低波防禦部位"},
+            ],
+            "reason": "整體分批建倉",
+        }
+        new_state, rows = pp.validate_and_apply_decision(
+            state,
+            decision,
+            prices_by_ticker={"0050": 90.0, "00713": 59.1},
+            names_by_ticker={"0050": "元大台灣50", "00713": "元大台灣高息低波"},
+            decision_source="rule_cloud",
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["reason"], "補強市值型核心底倉")
+        self.assertEqual(rows[1]["reason"], "建立高息低波防禦部位")
+        self.assertEqual(new_state["last_reason"], "整體分批建倉")
+
+
+class TestRuleBasedPortfolioManager(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="twfin_pp_rules_")
+        self.state_path = os.path.join(self.tmp, "portfolio_state.json")
+        self.log_path = os.path.join(self.tmp, "trade_log.csv")
+        self.data_json_path = os.path.join(self.tmp, "data.json")
+        with open(self.data_json_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "etf_center": {"etfs": [
+                    {"etf_code": "0050", "etf_name": "元大台灣50", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 90.0, "change_pct": 0.1, "dividend_yield_pct": 1.8, "total_score_a_long_term": 66.0, "total_score_b_short_mid": 48.0, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "006208", "etf_name": "富邦台50", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 202.0, "change_pct": 0.2, "dividend_yield_pct": 4.2, "total_score_a_long_term": 63.0, "total_score_b_short_mid": 41.0, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "0052", "etf_name": "富邦科技", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 52.5, "change_pct": 0.3, "dividend_yield_pct": 2.3, "total_score_a_long_term": 60.0, "total_score_b_short_mid": 35.0, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "00713", "etf_name": "元大台灣高息低波", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 59.1, "change_pct": 0.5, "dividend_yield_pct": 6.4, "total_score_a_long_term": 64.0, "total_score_b_short_mid": 52.0, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "00406A", "etf_name": "主動高息", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 15.0, "change_pct": -5.0, "dividend_yield_pct": 12.0, "total_score_a_long_term": 99.0, "total_score_b_short_mid": 99.0, "is_leveraged_or_inverse": 0},
+                    {"etf_code": "00631L", "etf_name": "台灣50正2", "listing_market": "TW", "trade_date": "2026-12-18", "close_price": 250.0, "change_pct": -5.0, "dividend_yield_pct": 0.0, "total_score_a_long_term": 99.0, "total_score_b_short_mid": 99.0, "is_leveraged_or_inverse": 1},
+                ]},
+                "live_indices": [{"index_name": "發行量加權股價指數", "trade_date": "2026-12-18", "close_index": 38437.38, "change_pct": 0.44}],
+                "institutional_flows": [{"period_type": "DAILY", "period_label": "2026-12-18", "foreign_net_billion": 207.7, "total_3insti_billion": 214.7}],
+                "macro_latest": [
+                    {"metric_code": "US_10Y_YIELD", "metric_name": "美債10Y", "period_covered": "2026-12-16", "cleaned_value": 4.9, "unit": "%"},
+                    {"metric_code": "INTL_VIX", "metric_name": "VIX", "period_covered": "2026-12-17", "cleaned_value": 20.38, "unit": "點"},
+                ],
+            }, f, ensure_ascii=False)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _base_brief(self, cash=697_742.0, pending_div=0.0, holdings=None, last_trade_date="2026-12-10", taiex_chg=0.44):
+        hs = holdings if holdings is not None else [
+            {"ticker": "0050", "name": "元大台灣50", "shares": 2000, "last_price": 90.0, "market_value_twd": 180_000.0, "weight_pct": 18.07, "unrealized_pnl_pct": -1.29},
+            {"ticker": "00713", "name": "元大台灣高息低波", "shares": 2000, "last_price": 59.1, "market_value_twd": 118_200.0, "weight_pct": 11.87, "unrealized_pnl_pct": -1.42},
+        ]
+        mv = sum(h["market_value_twd"] for h in hs)
+        nav = cash + mv
+        return {
+            "as_of_date": "2026-12-18",
+            "last_trade_date": last_trade_date,
+            "portfolio": {
+                "cash_twd": cash,
+                "pending_high_div_cash_twd": pending_div,
+                "holdings": hs,
+                "totals": {"total_nav_twd": nav, "cum_return_pct": round((nav / 1_000_000.0 - 1) * 100, 2), "alpha_vs_0050_pct": 0.5},
+                "benchmark_0050": {"nav_twd": 990_000.0, "return_pct": -1.0},
+            },
+            "market_index": {"發行量加權股價指數": {"trade_date": "2026-12-18", "close_index": 38437.38, "change_pct": taiex_chg}},
+            "institutional_flows_5d": [{"date": "2026-12-18", "foreign_billion": 207.7, "total_billion": 214.7}],
+            "tracked_assets": [
+                {"ticker": "0050", "name": "元大台灣50", "asset_type": "ETF", "close_price": 90.0, "change_pct": 0.06, "dividend_yield_pct": 1.78, "score_a": 66.0, "score_b": 48.0},
+                {"ticker": "006208", "name": "富邦台50", "asset_type": "ETF", "close_price": 202.0, "change_pct": 0.2, "dividend_yield_pct": 4.2, "score_a": 63.0, "score_b": 41.0},
+                {"ticker": "0052", "name": "富邦科技", "asset_type": "ETF", "close_price": 52.5, "change_pct": 0.29, "dividend_yield_pct": 2.28, "score_a": 59.0, "score_b": 32.0},
+                {"ticker": "00713", "name": "元大台灣高息低波", "asset_type": "ETF", "close_price": 59.1, "change_pct": 0.6, "dividend_yield_pct": 6.45, "score_a": 64.0, "score_b": 51.0},
+                {"ticker": "00406A", "name": "主動高息", "asset_type": "ETF", "close_price": 15.0, "change_pct": -5.0, "dividend_yield_pct": 12.0, "score_a": 99.0, "score_b": 99.0},
+                {"ticker": "00631L", "name": "台灣50正2", "asset_type": "ETF", "close_price": 250.0, "change_pct": -5.0, "dividend_yield_pct": 0.0, "score_a": 99.0, "score_b": 99.0},
+            ],
+            "macro_highlights": [
+                {"metric_code": "US_10Y_YIELD", "value": 4.9},
+                {"metric_code": "INTL_VIX", "value": 20.38},
+                {"metric_code": "INTL_SOX_INDEX", "value": 10114.16, "yoy_pct": 43.1},
+            ],
+            "rebalance_alerts": [],
+        }
+
+    def test_rule1_reinvests_pending_dividend_into_market_cap(self):
+        import paper_portfolio_rules as ppr
+
+        dec = ppr.evaluate_rule_based_decision(self._base_brief(cash=150_000.0, pending_div=15_000.0, last_trade_date="2026-12-16"))
+        self.assertEqual(dec["action"], "BUY")
+        self.assertTrue(dec["orders"])
+        od = dec["orders"][0]
+        self.assertIn(od["ticker"], pp.MARKET_CAP_TICKERS)
+        self.assertIn("待再投入", od["reason"])
+
+    def test_rule2_trims_overweight_holding(self):
+        import paper_portfolio_rules as ppr
+
+        hs = [{"ticker": "0050", "name": "元大台灣50", "shares": 4500, "last_price": 90.0, "market_value_twd": 405_000.0, "weight_pct": 40.5, "unrealized_pnl_pct": 15.0}]
+        dec = ppr.evaluate_rule_based_decision(self._base_brief(cash=595_000.0, holdings=hs, last_trade_date="2026-12-17"))
+        self.assertEqual(dec["action"], "SELL")
+        self.assertEqual(dec["orders"][0]["ticker"], "0050")
+        self.assertIn("超35%上限", dec["orders"][0]["reason"])
+
+    def test_rule3_staged_buy_never_picks_excluded_tickers(self):
+        import paper_portfolio_rules as ppr
+
+        dec = ppr.evaluate_rule_based_decision(self._base_brief(cash=697_742.0, last_trade_date="2026-12-10"))
+        self.assertEqual(dec["action"], "BUY")
+        tickers = {o["ticker"] for o in dec["orders"]}
+        self.assertFalse(tickers & pp.EXCLUDED_TICKERS)
+        self.assertTrue(dec["orders"][0]["reason"])
+        self.assertIn("買進", dec["briefing_md"])
+
+    def test_rule4_hold_during_cooldown(self):
+        import paper_portfolio_rules as ppr
+
+        dec = ppr.evaluate_rule_based_decision(self._base_brief(cash=697_742.0, last_trade_date="2026-12-16"))
+        self.assertEqual(dec["action"], "HOLD")
+        self.assertEqual(dec["orders"], [])
+        self.assertIn("冷卻期", dec["reason"])
+
+    def test_run_daily_portfolio_manager_zero_key_and_idempotent(self):
+        keys = ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "TWFIN_AI_BASE_URL")
+        saved = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            res = pp_ai.run_daily_portfolio_manager(
+                state_path=self.state_path,
+                log_path=self.log_path,
+                data_json_path=self.data_json_path,
+                news_fetcher=lambda: [{"title": "費半守穩萬點", "pub_date": "2026-12-18"}],
+            )
+            self.assertEqual(res["status"], "applied")
+            self.assertEqual(res["model"], "rule_engine_v1")
+            self.assertEqual(res["decision_source"], "rule_cloud")
+            self.assertTrue(res["reason"])
+            logs = pp.read_trade_logs(self.log_path)
+            self.assertGreaterEqual(len(logs), 1)
+            self.assertEqual(logs[0]["decision_source"], "rule_cloud")
+
+            # 同日重跑應冪等略過
+            res2 = pp_ai.run_daily_portfolio_manager(
+                state_path=self.state_path,
+                log_path=self.log_path,
+                data_json_path=self.data_json_path,
+                news_fetcher=lambda: [],
+            )
+            self.assertEqual(res2["status"], "already_decided")
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1816,6 +1816,40 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
   font-size: 13.5px;
   line-height: 1.65;
 }
+.pp-reason-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pp-reason-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent-blue);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.pp-reason-item.is-buy { border-left-color: var(--accent-green, #10b981); }
+.pp-reason-item.is-sell { border-left-color: var(--accent-red, #fb7185); }
+.pp-reason-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.pp-reason-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.pp-reason-text {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-body);
+}
 .pp-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));

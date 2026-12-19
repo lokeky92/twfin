@@ -1611,6 +1611,70 @@ console.log(JSON.stringify({
         self.assertTrue(out["renderedLive"])
         self.assertEqual(out["companySearchVal"], "2330")
 
+    def test_paper_portfolio_trade_reasons_and_log_filter(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const container = { innerHTML: '', style: {} };
+const ctx = {
+  console,
+  API_MODE: 'snapshot',
+  location: { protocol: 'https:' },
+  document: { getElementById: (id) => (id === 'paperPortfolioContainer' ? container : null) },
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  fetch: () => Promise.resolve({ ok: false }),
+};
+ctx.window = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '25-paper-portfolio.js'), 'utf8'), ctx);
+vm.runInContext(`STATE = {
+  etf_center: { etfs: [{ etf_code: '0050', etf_name: '元大台灣50', listing_market: 'TW', close_price: 90, live: { last_close: 90, curve: [] } }] },
+  paper_portfolio: {
+    state: {
+      initial_capital_twd: 1000000,
+      cash_twd: 697742,
+      pending_high_div_cash_twd: 0,
+      last_decision_date: '2026-12-18',
+      last_action: 'BUY',
+      holdings: { '0050': { ticker: '0050', name: '元大台灣50', asset_type: 'ETF', shares: 2000, avg_cost: 91.1, last_price: 90.0, market_value_twd: 180000, weight_pct: 18.0, unrealized_pnl_twd: -2200, unrealized_pnl_pct: -1.2 } },
+      totals: { as_of_date: '2026-12-18', total_nav_twd: 995942, cum_return_pct: -0.41, alpha_vs_0050_pct: 0.88, total_fees_paid_twd: 258, total_tax_paid_twd: 0, total_dividends_twd: 0 },
+      benchmark_0050: { nav_twd: 987081, return_pct: -1.29 },
+      policy: { core_universe: ['0050', '00713'], excluded_tickers: ['00406A'] },
+    },
+    logs: [
+      { date: '2026-12-18', action: 'HOLD', ticker: '-', name: '續抱觀望', shares: 0, price: 0, fee: 0, tax: 0, total_nav: 995942, cum_return_pct: -0.41, benchmark_0050_nav: 987081, benchmark_0050_return_pct: -1.29, decision_source: 'rule_cloud', reason: '無再平衡需求續抱理由ABC' },
+      { date: '2026-12-10', action: 'BUY', ticker: '0050', name: '元大台灣50', shares: 2000, price: 91.1, gross_amount: 182200, fee: 156, tax: 0, total_nav: 999742, cum_return_pct: -0.03, benchmark_0050_nav: 999145, benchmark_0050_return_pct: -0.09, decision_source: 'rule_cloud', reason: '建立市值核心底倉理由XYZ' },
+    ],
+    curve: { dates: ['2026-12-10', '2026-12-18'], portfolio_ret_pct: [-0.03, -0.41], benchmark_ret_pct: [-0.09, -1.29] },
+    taiex_series: [['2026-12-10', 38000], ['2026-12-18', 38437.38]],
+    risk_metrics: { sample_days: 2, rebalance_alerts: [] },
+  }
+};`, ctx);
+
+ctx.renderPaperPortfolio();
+const htmlAll = container.innerHTML;
+const srcLabel = ctx.ppSourceLabel('rule_cloud');
+ctx.setPpLogFilter('TRADES');
+const htmlTrades = container.innerHTML;
+console.log(JSON.stringify({ htmlAll, htmlTrades, srcLabel }));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["srcLabel"], "自動量化經理")
+        self.assertIn("ppTradeReasonsCard", out["htmlAll"])
+        self.assertIn("買入理由：", out["htmlAll"])
+        self.assertIn("建立市值核心底倉理由XYZ", out["htmlAll"])
+        self.assertIn("自動量化經理", out["htmlAll"])
+        self.assertIn("無再平衡需求續抱理由ABC", out["htmlAll"])
+        # Filter TRADES should hide HOLD row inside #ppLogCard
+        self.assertNotIn("無再平衡需求續抱理由ABC", out["htmlTrades"])
+        self.assertIn("建立市值核心底倉理由XYZ", out["htmlTrades"])
+
 
 if __name__ == "__main__":
     unittest.main()

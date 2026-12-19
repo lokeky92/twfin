@@ -27,7 +27,7 @@ from us_etf_live import apply_live_us_etf
 from macro_live import apply_live_macro
 from market_stats_live import apply_market_stats
 from paper_portfolio import mark_to_market_from_db
-from paper_portfolio_ai import resolve_ai_token, run_daily_ai_manager
+from paper_portfolio_ai import run_daily_portfolio_manager
 
 def report_ingestion_health(statuses, critical):
     """把各來源狀態輸出成 GitHub Actions annotation；關鍵來源失敗回傳 1，讓排程失敗而不發佈過期資料。"""
@@ -95,12 +95,12 @@ def main():
         print(f"Industry score snapshot rows: {snapshot_industry_scores()}")
         print("Live watchlist:", apply_live_watchlist())
         print("Live research reports:", apply_live_reports())
-        # 長天期模擬投組對帳（除息入帳與淨值更新）＋ 雲端 AI 經理決策（免費 GitHub Models，免外部金鑰）
+        # 長天期模擬投組對帳（除息入帳與淨值更新）＋ 零金鑰量化紀律投組經理（有外部 LLM 設定時優先呼叫）
         try:
             _pp = mark_to_market_from_db()
             print("Paper portfolio MTM:", _pp["state"]["totals"]["as_of_date"], "NAV:", _pp["state"]["totals"]["total_nav_twd"])
-            if os.environ.get("TWFIN_ENABLE_CLOUD_AI", "1").strip() != "0" and resolve_ai_token():
-                print("Paper portfolio AI:", run_daily_ai_manager())
+            if os.environ.get("TWFIN_ENABLE_CLOUD_AI", "1").strip() != "0":
+                print("Paper portfolio manager:", run_daily_portfolio_manager())
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=模擬投組更新失敗::{type(_e).__name__}: {_e}")
         # 多代理即時稽核 (唯讀資料庫)：必須在所有即時化步驟之後、匯出之前，才看得到「即將發布」的最終狀態
