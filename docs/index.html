@@ -1833,6 +1833,40 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
   font-size: 13.5px;
   line-height: 1.65;
 }
+.pp-reason-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pp-reason-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent-blue);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.pp-reason-item.is-buy { border-left-color: var(--accent-green, #10b981); }
+.pp-reason-item.is-sell { border-left-color: var(--accent-red, #fb7185); }
+.pp-reason-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.pp-reason-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.pp-reason-text {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-body);
+}
 .pp-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -9400,7 +9434,26 @@ let PP_MARKET_CHART_SOURCE = 'TAIEX'; // 'TAIEX' | '0050'
 let PP_MARKET_CHART_RANGE = 'ALL';    // '1M' | '3M' | '1Y' | 'ALL'
 let PP_SELECTED_TRADE_DATE = null;
 let PP_ACTIVE_SUBTAB = 'OVERVIEW';   // 'OVERVIEW' | 'LEDGER' | 'ORDER'
+let PP_LOG_FILTER = 'ALL';           // 'ALL' | 'TRADES' | 'HOLD'
 let PP_CLOUD_POLL_TIMER = null;
+
+function setPpLogFilter(mode) {
+  PP_LOG_FILTER = ['ALL', 'TRADES', 'HOLD'].includes(mode) ? mode : 'ALL';
+  renderPaperPortfolio();
+}
+
+function ppSourceLabel(src) {
+  const s = String(src || '').trim();
+  const map = {
+    rule_cloud: '自動量化經理',
+    ai_cloud: '雲端 AI 經理',
+    ai_local: '本機 AI 經理',
+    web_cloud: '網頁雲端下單',
+    web_local: '手動記帳',
+    manual: '手動記帳',
+  };
+  return map[s] || (s || '系統');
+}
 
 function startCloudPortfolioSyncPoll(prevGen, prevUpdatedAt, prevLogsLen) {
   if (PP_CLOUD_POLL_TIMER) {
@@ -9659,15 +9712,22 @@ function paperPortfolioMarketChart(pp) {
       ? `${PP_MARKET_CHART_SOURCE === '0050' ? '0050 收盤' : '加權指數收盤'}：<strong>${fmtY(matchedPt[1])}</strong>`
       : '該交易日未落於目前顯示區間';
     const itemsHtml = selGroup.items.map(it =>
-      `<span class="badge" style="background:#0f172a; border:1px solid #334155; margin-right:6px; margin-bottom:4px;">${ppActionBadge(it.action)} <strong>${esc(it.ticker)}</strong> ${esc(it.name || '')} ${Number(it.shares || 0).toLocaleString('zh-TW')}股 @ ${Number(it.price || 0).toFixed(2)}（稅費 ${ppFmtTwd(Number(it.fee || 0) + Number(it.tax || 0))}）</span>`
+      `<span class="badge" style="background:#0f172a; border:1px solid #334155; margin-right:6px; margin-bottom:4px;">${ppActionBadge(it.action)} <strong>${esc(it.ticker)}</strong> ${esc(it.name || '')} ${Number(it.shares || 0).toLocaleString('zh-TW')}股 @ ${Number(it.price || 0).toFixed(2)}（稅費 ${ppFmtTwd(Number(it.fee || 0) + Number(it.tax || 0))}）<span style="color:#94a3b8; margin-left:4px;">｜${esc(ppSourceLabel(it.decision_source))}</span></span>`
     ).join('');
+    const uniqueReasons = Array.from(new Set(selGroup.items.map(it => String(it.reason || '').trim()).filter(Boolean)));
+    const reasonBlock = uniqueReasons.length > 1
+      ? `<div style="display:flex; flex-direction:column; gap:4px;">${selGroup.items.map(it => {
+          const lbl = String(it.action || '').toUpperCase() === 'SELL' ? '賣出理由' : '買入理由';
+          return `<div style="color:#cbd5e1;"><strong>${esc(it.ticker)} ${lbl}：</strong>${esc(it.reason || '')}</div>`;
+        }).join('')}</div>`
+      : `<div style="color:#cbd5e1;"><strong>決策理由：</strong>${esc(uniqueReasons[0] || selGroup.reason || '')}</div>`;
     detailHtml = `<div class="pp-marker-detail">
       <div class="pp-panel-head" style="margin-bottom:6px;">
         <strong>📌 ${esc(selGroup.date)} 交易明細</strong>
         <span style="color:#7dd3fc;">${levelNote}</span>
       </div>
       <div style="margin-bottom:6px;">${itemsHtml}</div>
-      <div style="color:#cbd5e1;"><strong>決策理由：</strong>${esc(selGroup.reason)}</div>
+      ${reasonBlock}
     </div>`;
   }
 
@@ -10016,8 +10076,43 @@ function renderPaperPortfolio() {
       </tr>`).join('')
     : `<tr><td colspan="9" style="text-align:center; color:#94a3b8; padding:16px;">目前空手觀望（現金 100%｜可用資金 ${ppFmtTwd(cash)}）</td></tr>`;
 
-  const logRows = logs.length
-    ? logs.slice(0, 30).map(r => `
+  const tradeLogs = logs.filter(r => {
+    const a = String(r.action || '').toUpperCase();
+    return a === 'BUY' || a === 'SELL';
+  });
+  const filteredLogs = logs.filter(r => {
+    const a = String(r.action || '').toUpperCase();
+    if (PP_LOG_FILTER === 'TRADES') return a === 'BUY' || a === 'SELL';
+    if (PP_LOG_FILTER === 'HOLD') return a === 'HOLD';
+    return true;
+  });
+
+  const tradeReasonsHtml = tradeLogs.length
+    ? `<div class="pp-reason-list">${tradeLogs.slice(0, 20).map(r => {
+        const act = String(r.action || '').toUpperCase();
+        const isBuy = act === 'BUY';
+        const reasonLbl = isBuy ? '買入理由' : '賣出理由';
+        const isoDate = ppToIsoDate(r.date) || r.date;
+        const gross = Number(r.gross_amount || 0);
+        const costs = Number(r.fee || 0) + Number(r.tax || 0);
+        return `<div class="pp-reason-item ${isBuy ? 'is-buy' : 'is-sell'}">
+          <div class="pp-reason-head">
+            <div class="pp-reason-meta">
+              <strong style="color:var(--text-primary);">${esc(r.date)}</strong>
+              ${ppActionBadge(act)}
+              <span><strong>${esc(r.ticker)}</strong> ${esc(r.name && r.name !== '-' ? r.name : '')}</span>
+              <span style="color:var(--text-secondary);">${Number(r.shares || 0).toLocaleString('zh-TW')} 股 @ ${Number(r.price || 0).toFixed(2)}（${ppFmtTwd(gross)}｜稅費 ${ppFmtTwd(costs)}）</span>
+              <span class="badge badge-grade-B">${esc(ppSourceLabel(r.decision_source))}</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="selectPpTradeMarker('${esc(isoDate)}')">📍 看圖表點位</button>
+          </div>
+          <div class="pp-reason-text"><strong>${reasonLbl}：</strong>${esc(r.reason || '未填寫理由')}</div>
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="pp-status-line" style="margin-top:8px;">目前尚無實質買進／賣出紀錄，待排程或手動執行 BUY / SELL 後將在此列出每筆進出場理由。</div>`;
+
+  const logRows = filteredLogs.length
+    ? filteredLogs.slice(0, 30).map(r => `
       <tr>
         <td style="white-space:nowrap;">${esc(r.date)}</td>
         <td>${ppActionBadge(r.action)}</td>
@@ -10027,9 +10122,10 @@ function renderPaperPortfolio() {
         <td style="text-align:right;">${Number(r.fee || 0) + Number(r.tax || 0) > 0 ? ppFmtTwd(Number(r.fee || 0) + Number(r.tax || 0)) : '—'}</td>
         <td style="text-align:right;">${ppFmtTwd(r.total_nav)} (${ppFmtPct(r.cum_return_pct)})</td>
         <td style="text-align:right;">${ppFmtTwd(r.benchmark_0050_nav)} (${ppFmtPct(r.benchmark_0050_return_pct)})</td>
+        <td style="white-space:nowrap; font-size:12.5px;"><span class="badge badge-grade-B">${esc(ppSourceLabel(r.decision_source))}</span></td>
         <td style="min-width:220px; font-size:13px; color:#cbd5e1;">${esc(r.reason)}</td>
       </tr>`).join('')
-    : `<tr><td colspan="9" style="text-align:center; color:#94a3b8; padding:16px;">尚未有每日操作紀錄，待首次盤後決策執行後自動寫入 trade_log.csv。</td></tr>`;
+    : `<tr><td colspan="10" style="text-align:center; color:#94a3b8; padding:16px;">目前篩選條件下無操作紀錄。</td></tr>`;
 
   const policy = st.policy || {};
   const excludedTxt = (policy.excluded_tickers || []).join('、') || '00406A、00400A、00631L';
@@ -10143,6 +10239,17 @@ function renderPaperPortfolio() {
         ${paperPortfolioMarketChart(pp)}
       </div>
 
+      <div id="ppTradeReasonsCard" class="pp-panel">
+        <div class="pp-panel-head" style="margin-bottom:8px;">
+          <div>
+            <div class="pp-panel-title">📋 每次買進／賣出交易理由紀錄</div>
+            <div class="pp-panel-desc">完整保留每一筆實質 BUY / SELL 的成交條件、決策來源與進出場理由（最新在上）</div>
+          </div>
+          <span class="badge badge-grade-A">共 ${tradeLogs.length} 筆實質買賣</span>
+        </div>
+        ${tradeReasonsHtml}
+      </div>
+
       <div id="ppCurveCard" class="pp-panel">
         <div class="pp-panel-title" style="margin-bottom:8px;">
           累積報酬率走勢對照（模擬投資組合 vs 買進持有 0050 含息再投入）
@@ -10181,11 +10288,18 @@ function renderPaperPortfolio() {
       </div>
 
       <div id="ppLogCard" class="pp-panel">
-        <div class="pp-panel-title" style="margin-bottom:10px;">每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+        <div class="pp-panel-head" style="margin-bottom:10px;">
+          <div class="pp-panel-title">每日操作與決策日誌（trade_log.csv 最近 30 筆）</div>
+          <div class="pp-chart-controls">
+            <button type="button" class="pp-tab-btn ${PP_LOG_FILTER === 'ALL' ? 'active' : ''}" onclick="setPpLogFilter('ALL')">全部 (${logs.length})</button>
+            <button type="button" class="pp-tab-btn ${PP_LOG_FILTER === 'TRADES' ? 'active' : ''}" onclick="setPpLogFilter('TRADES')">僅看買賣 (${tradeLogs.length})</button>
+            <button type="button" class="pp-tab-btn ${PP_LOG_FILTER === 'HOLD' ? 'active' : ''}" onclick="setPpLogFilter('HOLD')">僅看續抱 (${logs.length - tradeLogs.length})</button>
+          </div>
+        </div>
         <div class="pp-table-wrap">
           <table>
             <thead>
-              <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>決策理由（100 字內）</th></tr>
+              <tr><th>日期</th><th>動作</th><th>標的</th><th style="text-align:right;">股數</th><th style="text-align:right;">成交價</th><th style="text-align:right;">手續費/稅</th><th style="text-align:right;">當日總資產</th><th style="text-align:right;">0050 基準</th><th>來源</th><th>決策理由（100 字內）</th></tr>
             </thead>
             <tbody>${logRows}</tbody>
           </table>
