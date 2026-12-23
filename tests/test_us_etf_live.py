@@ -87,6 +87,8 @@ class TestApplyLiveUsEtf(unittest.TestCase):
             if d.weekday() < 5:
                 if "SOX" in yahoo_sym:
                     px = round(4800.0 + idx * 3.5, 2)
+                elif "DX-Y" in yahoo_sym:
+                    px = round(100.5 + idx * 0.01, 2)
                 elif yahoo_sym == "SOXL":
                     px = round(28.0 + idx * 0.05, 2)
                 elif yahoo_sym in ("TLT", "LQD", "SGOV"):
@@ -97,7 +99,7 @@ class TestApplyLiveUsEtf(unittest.TestCase):
                 idx += 1
             d += timedelta(days=1)
         divs = []
-        if "SOX" not in yahoo_sym and yahoo_sym != "GLD":
+        if "SOX" not in yahoo_sym and "DX-Y" not in yahoo_sym and yahoo_sym != "GLD":
             divs = [
                 ((end_date - timedelta(days=270)).isoformat(), 1.25),
                 ((end_date - timedelta(days=180)).isoformat(), 1.30),
@@ -132,6 +134,28 @@ class TestApplyLiveUsEtf(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(sox)
             self.assertTrue(str(sox["revision_version"]).startswith("live"))
+
+            dxy = conn.execute(
+                "SELECT cleaned_value, revision_version FROM macro_observations WHERE metric_code = 'INTL_DXY' "
+                "ORDER BY period_covered DESC LIMIT 1"
+            ).fetchone()
+            self.assertIsNotNone(dxy)
+            self.assertTrue(str(dxy["revision_version"]).startswith("live"))
+
+            rep_res = uel.apply_live_etf_reports(conn)
+            self.assertTrue(rep_res["applied"])
+            self.assertEqual(len(rep_res["reports"]), 3)
+            seed_non_daily = conn.execute(
+                "SELECT COUNT(*) FROM etf_research_reports WHERE report_type IN ('每週報告','每月報告','重大事件報告') AND text_source = 'seed'"
+            ).fetchone()[0]
+            self.assertEqual(seed_non_daily, 0)
+            live_types = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT report_type FROM etf_research_reports WHERE text_source = 'live'"
+                ).fetchall()
+            }
+            self.assertTrue({"每週報告", "每月報告", "重大事件報告"}.issubset(live_types))
         finally:
             conn.close()
 

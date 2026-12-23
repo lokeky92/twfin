@@ -1675,6 +1675,65 @@ console.log(JSON.stringify({ htmlAll, htmlTrades, srcLabel }));
         self.assertNotIn("無再平衡需求續抱理由ABC", out["htmlTrades"])
         self.assertIn("建立市值核心底倉理由XYZ", out["htmlTrades"])
 
+    def test_eight_vital_cards_read_live_macro_and_flows(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const grid = { innerHTML: '', style: {} };
+const note = { innerHTML: '', style: {}, textContent: '', id: 'eightVitalSourceNote' };
+const ctx = {
+  console,
+  document: {
+    getElementById: (id) => (id === 'eightVitalCardsGrid' ? grid : (id === 'eightVitalSourceNote' ? note : null)),
+    createElement: () => ({ style: {}, className: '', innerHTML: '', textContent: '', setAttribute: () => {} }),
+  },
+  setSourceNote: () => {},
+  openVitalCardDrawer: () => {},
+  window: {},
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '04-overview.js'), 'utf8'), ctx);
+vm.runInContext(`STATE = {
+  live_summary: { total_companies: 1995, total_rev_trillion: 7.12, total_yoy_pct: 48.2 },
+  macro_latest: [
+    { metric_code: 'TW_NDC_SCORE', period_covered: '2026-10', cleaned_value: 40, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_CPI_YOY', period_covered: '2026-10', cleaned_value: 2.15, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_M1B_YOY', period_covered: '2026-10', cleaned_value: 7.55, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_M2_YOY', period_covered: '2026-10', cleaned_value: 7.11, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_M1B_M2_SPREAD', period_covered: '2026-10', cleaned_value: 0.44, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'US_10Y_YIELD', period_covered: '2026-12-21', cleaned_value: 5.02, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_EXPORT_ORDERS', period_covered: '2026-11', cleaned_value: 1310.5, yoy_pct: 62.4, revision_version: 'live (官方開放資料)' },
+    { metric_code: 'TW_FIVE_BANK_MORTGAGE', period_covered: '2026-10', cleaned_value: 745.2, revision_version: 'live (官方開放資料)' },
+  ],
+  macro_series: {
+    TW_NDC_SCORE: [{ cleaned_value: 38 }, { cleaned_value: 39 }, { cleaned_value: 40 }],
+    US_10Y_YIELD: [{ cleaned_value: 4.8 }, { cleaned_value: 4.95 }, { cleaned_value: 5.02 }],
+  },
+  institutional_flows: [
+    { period_type: 'DAILY', period_label: '2026-12-23', foreign_net_billion: 104.4, itc_net_billion: -10.5, foreign_futures_oi_contracts: -95000, margin_balance_billion: 4200.0 },
+    { period_type: 'MONTHLY', period_label: '2026-12', foreign_net_billion: 280.5, itc_net_billion: 120.0 },
+  ],
+  etf_center: { etfs: [{ etf_code: '0050', listing_market: 'TW', asset_class: '股票', aum_billion_local: 5000 }] },
+};`, ctx);
+ctx.renderEightVitalCards();
+console.log(JSON.stringify({ html: grid.innerHTML }));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        html = json.loads(r.stdout)["html"]
+        self.assertIn("40分 紅燈", html)
+        self.assertIn("M2 +7.11%", html)
+        self.assertIn("M1B &gt; M2 黃金交叉", html)
+        self.assertIn("美債10Y 5.02%", html)
+        self.assertIn("1,310億美元", html)
+        self.assertIn("月買超 280億", html)
+        self.assertNotIn("41分 紅燈", html)
+        self.assertNotIn("美債10Y 4.97%", html)
+        self.assertNotIn("外銷訂單 1,238億美元", html)
+
 
 if __name__ == "__main__":
     unittest.main()

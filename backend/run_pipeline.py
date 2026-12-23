@@ -23,8 +23,9 @@ from live_scoring import apply_live_scoring
 from live_watchlist import apply_live_watchlist
 from live_reports import apply_live_reports
 from etf_live import apply_live_etf
-from us_etf_live import apply_live_us_etf
+from us_etf_live import apply_live_etf_reports, apply_live_us_etf
 from macro_live import apply_live_macro
+from live_asset_flows import apply_live_asset_flows
 from market_stats_live import apply_market_stats
 from paper_portfolio import mark_to_market_from_db
 from paper_portfolio_ai import run_daily_portfolio_manager
@@ -83,14 +84,22 @@ def main():
         build_and_compute_etf_center(shared_insti_map=shared_map)
         print("Live ETF (TW):", apply_live_etf())
         try:
-            print("Live ETF (US & SOX):", apply_live_us_etf())
+            print("Live ETF (US & SOX/DXY):", apply_live_us_etf())
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=美股即時行情更新失敗::{type(_e).__name__}: {_e}")
-        # 總體月統計 (央行／國發會／財政部／選用的 FRED)：失敗只記錄，保留既有資料，不讓整個同步失敗
+        try:
+            print("Live ETF reports (W/M/E):", apply_live_etf_reports())
+        except Exception as _e:  # noqa: BLE001
+            print(f"::warning title=ETF 週/月/事件報告更新失敗::{type(_e).__name__}: {_e}")
+        # 總體月統計 (央行／國發會／財政部／經濟部／選用的 FRED)：失敗只記錄，保留既有資料，不讓整個同步失敗
         try:
             print("Live macro:", apply_live_macro())
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=總體資料更新失敗::{type(_e).__name__}: {_e}")
+        try:
+            print("Live asset flows:", apply_live_asset_flows())
+        except Exception as _e:  # noqa: BLE001
+            print(f"::warning title=資產配置流向矩陣更新失敗::{type(_e).__name__}: {_e}")
         print("Live industry scoring:", apply_live_scoring())
         print(f"Industry score snapshot rows: {snapshot_industry_scores()}")
         print("Live watchlist:", apply_live_watchlist())
