@@ -1716,7 +1716,7 @@ vm.runInContext(`STATE = {
     { period_type: 'DAILY', period_label: '2026-12-23', foreign_net_billion: 104.4, itc_net_billion: -10.5, foreign_futures_oi_contracts: -95000, margin_balance_billion: 4200.0 },
     { period_type: 'MONTHLY', period_label: '2026-12', foreign_net_billion: 280.5, itc_net_billion: 120.0 },
   ],
-  etf_center: { etfs: [{ etf_code: '0050', listing_market: 'TW', asset_class: '股票', aum_billion_local: 5000 }] },
+  etf_center: { etfs: [{ etf_code: '0050', listing_market: 'TW', asset_class: '股票', aum_value: 5000 }] },
 };`, ctx);
 ctx.renderEightVitalCards();
 console.log(JSON.stringify({ html: grid.innerHTML }));
@@ -1728,8 +1728,9 @@ console.log(JSON.stringify({ html: grid.innerHTML }));
         self.assertIn("M2 +7.11%", html)
         self.assertIn("M1B &gt; M2 黃金交叉", html)
         self.assertIn("美債10Y 5.02%", html)
-        self.assertIn("1,310億美元", html)
-        self.assertIn("月買超 280億", html)
+        self.assertIn("1,311億美元", html)
+        self.assertIn("1,310.5 億美元", html)
+        self.assertIn("月買超 281億", html)
         self.assertNotIn("41分 紅燈", html)
         self.assertNotIn("美債10Y 4.97%", html)
         self.assertNotIn("外銷訂單 1,238億美元", html)

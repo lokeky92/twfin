@@ -7,15 +7,17 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
-import db  # noqa: E402
 import live_asset_flows as laf  # noqa: E402
 
 
 class TestLiveAssetFlows(unittest.TestCase):
     def setUp(self):
+        import db as _db
+        self._db = _db
+        self._orig_db_path = _db.DB_PATH
         self.tmp = tempfile.TemporaryDirectory()
-        db.DB_PATH = os.path.join(self.tmp.name, "asset_flows_test.db")
-        db.init_database()
+        _db.DB_PATH = os.path.join(self.tmp.name, "asset_flows_test.db")
+        _db.init_database()
         from seed_and_engine import seed_and_compute_all
         from etf_engine import build_and_compute_etf_center
         import etf_engine
@@ -25,10 +27,11 @@ class TestLiveAssetFlows(unittest.TestCase):
         build_and_compute_etf_center()
 
     def tearDown(self):
+        self._db.DB_PATH = self._orig_db_path
         self.tmp.cleanup()
 
     def test_apply_live_asset_flows_updates_all_six_rows_dynamically(self):
-        conn = db.get_connection()
+        conn = self._db.get_connection()
         try:
             conn.execute(
                 """INSERT INTO macro_observations
@@ -42,13 +45,17 @@ class TestLiveAssetFlows(unittest.TestCase):
             )
             conn.execute(
                 """INSERT OR REPLACE INTO institutional_flows
-                   (period_type, period_label, release_date, foreign_net_billion, itc_net_billion, dealer_prop_billion, dealer_hedge_billion, total_3insti_billion, foreign_futures_oi_contracts, margin_balance_billion, observation_type, notes)
-                   VALUES ('DAILY', '2026-12-23 (TWSE)', '2026-12-23', 104.37, -10.5, 0.0, 0.0, 93.87, -95000, 4200.0, 'DIRECT_STAT', 'test')"""
+                   (period_type, period_label, release_date, market_scope, foreign_net_billion, itc_net_billion,
+                    dealer_prop_billion, dealer_hedge_billion, total_3insti_billion, foreign_futures_oi_contracts,
+                    margin_balance_billion, top_buy_industries, top_sell_industries, source_id, notes)
+                   VALUES ('DAILY', '2026-12-23 (TWSE)', '2026-12-23', 'TWSE 上市', 104.37, -10.5, 0.0, 0.0, 93.87, -95000, 4200.0, '半導體', '傳產', 'SRC_TWSE', 'test')"""
             )
             conn.execute(
                 """INSERT OR REPLACE INTO institutional_flows
-                   (period_type, period_label, release_date, foreign_net_billion, itc_net_billion, dealer_prop_billion, dealer_hedge_billion, total_3insti_billion, foreign_futures_oi_contracts, margin_balance_billion, observation_type, notes)
-                   VALUES ('MONTHLY', '2026-12', '2026-12-23', 280.5, 120.0, 0.0, 0.0, 400.5, NULL, NULL, 'DIRECT_STAT', 'test')"""
+                   (period_type, period_label, release_date, market_scope, foreign_net_billion, itc_net_billion,
+                    dealer_prop_billion, dealer_hedge_billion, total_3insti_billion, foreign_futures_oi_contracts,
+                    margin_balance_billion, top_buy_industries, top_sell_industries, source_id, notes)
+                   VALUES ('MONTHLY', '2026-12', '2026-12-23', 'TWSE 上市', 280.5, 120.0, 0.0, 0.0, 400.5, NULL, NULL, '半導體', '傳產', 'SRC_TWSE', 'test')"""
             )
             conn.commit()
 

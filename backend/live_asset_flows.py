@@ -15,7 +15,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import safe_float  # noqa: E402
-from db import get_connection  # noqa: E402
 
 
 def _latest_macros(conn):
@@ -57,6 +56,8 @@ def _flow_dir(val, inflow_thr=0.0, outflow_thr=0.0):
 
 def apply_live_asset_flows(conn=None):
     """依最新官方總經、法人籌碼與 ETF 資料動態覆寫 `asset_allocation_flows` (FLOW_01 ~ FLOW_06)。"""
+    from db import get_connection
+
     own = conn is None
     conn = conn or get_connection()
     try:
@@ -93,9 +94,9 @@ def apply_live_asset_flows(conn=None):
                 margin_bal = safe_float(r["margin_balance_billion"])
 
         tw_etf_aum_row = cur.execute(
-            """SELECT SUM(d.aum_billion_local) AS tot_aum, COUNT(*) AS cnt
+            """SELECT SUM(m.aum_value) AS tot_aum, COUNT(*) AS cnt
                FROM etf_master m JOIN etf_daily_metrics d ON m.etf_code = d.etf_code
-               WHERE m.listing_market = 'TW' AND d.aum_billion_local IS NOT NULL"""
+               WHERE m.listing_market = 'TW' AND m.aum_value IS NOT NULL"""
         ).fetchone()
         tw_etf_aum_b = safe_float(tw_etf_aum_row["tot_aum"]) if tw_etf_aum_row else None
         tw_etf_aum_trillion = round(tw_etf_aum_b / 10000.0, 4) if tw_etf_aum_b else None
@@ -103,20 +104,31 @@ def apply_live_asset_flows(conn=None):
         bond_rows = [
             dict(r)
             for r in cur.execute(
-                """SELECT m.etf_code, m.etf_name, m.listing_market, d.dividend_yield_pct, d.return_1m_pct, d.aum_billion_local
+                """SELECT m.etf_code, m.etf_name, m.listing_market, d.dividend_yield_pct, d.return_1y_total_pct, m.aum_value
                    FROM etf_master m JOIN etf_daily_metrics d ON m.etf_code = d.etf_code
                    WHERE m.asset_class = '債券' AND m.etf_code IN ('00679B','00937B','LQD','TLT','SGOV')
                    ORDER BY m.listing_market, m.etf_code"""
             ).fetchall()
         ]
         tw_bond_aum_b = sum(
-            safe_float(r.get("aum_billion_local"), 0.0) or 0.0
+            safe_float(r.get("aum_value"), 0.0) or 0.0
             for r in bond_rows
-            if r.get("listing_market") == "TW" and r.get("aum_billion_local")
+            if r.get("listing_market") == "TW" and r.get("aum_value")
         )
         bond_yields = [safe_float(r.get("dividend_yield_pct")) for r in bond_rows if safe_float(r.get("dividend_yield_pct"))]
         avg_bond_y = round(sum(bond_yields) / len(bond_yields), 2) if bond_yields else None
-        bond_r1m = [safe_float(r.get("return_1m_pct")) for r in bond_rows if safe_float(r.get("return_1m_pct")) is not None]
+        bond_r1m = []
+        for r in bond_rows:
+            hist = [
+                h[0]
+                for h in cur.execute(
+                    "SELECT close_price FROM etf_price_history WHERE etf_code = ? ORDER BY trade_date",
+                    (r["etf_code"],),
+                )
+                if h[0] and float(h[0]) > 0
+            ]
+            if len(hist) >= 21:
+                bond_r1m.append((hist[-1] / hist[-21] - 1.0) * 100.0)
         avg_bond_r1m = round(sum(bond_r1m) / len(bond_r1m), 2) if bond_r1m else None
 
         # 讀取各總經指標最新值

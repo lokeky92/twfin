@@ -179,7 +179,7 @@ function renderEightVitalCards() {
 
   const etfs = ((STATE.etf_center && STATE.etf_center.etfs) || []);
   const twEtfs = etfs.filter(e => e.listing_market === 'TW');
-  const twEtfAumB = twEtfs.reduce((acc, e) => acc + (Number(e.aum_billion_local) || 0), 0);
+  const twEtfAumB = twEtfs.reduce((acc, e) => acc + (Number(e.aum_value != null ? e.aum_value : e.aum_billion_local) || 0), 0);
   const bondEtfs = etfs.filter(e => e.asset_class === '債券' && ['00679B', '00937B', 'LQD', 'TLT', 'SGOV'].includes(e.etf_code));
   const bondYields = bondEtfs.map(e => Number((e.live && e.live.dividend_yield_pct != null) ? e.live.dividend_yield_pct : e.dividend_yield_pct)).filter(v => Number.isFinite(v) && v > 0);
   const avgBondYield = bondYields.length ? bondYields.reduce((a, b) => a + b, 0) / bondYields.length : null;

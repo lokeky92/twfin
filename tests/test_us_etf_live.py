@@ -9,7 +9,6 @@ from datetime import date, timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
-import db  # noqa: E402
 import us_etf_live as uel  # noqa: E402
 
 
@@ -63,9 +62,12 @@ class TestUsEtfParsersAndTaxDrag(unittest.TestCase):
 class TestApplyLiveUsEtf(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import db as _db
+        cls._db = _db
+        cls._orig_db_path = _db.DB_PATH
         cls.tmp = tempfile.TemporaryDirectory()
-        db.DB_PATH = os.path.join(cls.tmp.name, "us_etf_test.db")
-        db.init_database()
+        _db.DB_PATH = os.path.join(cls.tmp.name, "us_etf_test.db")
+        _db.init_database()
         import etf_engine
         from seed_and_engine import seed_and_compute_all
 
@@ -75,6 +77,7 @@ class TestApplyLiveUsEtf(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls._db.DB_PATH = cls._orig_db_path
         cls.tmp.cleanup()
 
     def _mock_fetcher(self, yahoo_sym, stooq_sym, start_date, end_date):
@@ -109,7 +112,7 @@ class TestApplyLiveUsEtf(unittest.TestCase):
         return bars, divs, "yahoo"
 
     def test_apply_live_us_etf_updates_all_13_etfs_and_sox(self):
-        conn = db.get_connection()
+        conn = self._db.get_connection()
         try:
             res = uel.apply_live_us_etf(conn, today=date(2026, 12, 18), fetch_enabled=True, fetcher=self._mock_fetcher)
             self.assertTrue(res["applied"])
