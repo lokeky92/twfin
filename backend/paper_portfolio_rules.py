@@ -25,9 +25,58 @@ from paper_portfolio import (  # noqa: E402
     HIGH_DIVIDEND_TICKERS,
     MARKET_CAP_TICKERS,
     calc_trade_costs,
+    compute_risk_and_guardrails,
     is_excluded_ticker,
     truncate_reason,
 )
+
+MAX_PRE_BUY_WEIGHT_PCT = 32.0
+
+
+def _single_ticker_budget_cap(ticker, holdings, nav, pending_added_twd=0.0, max_weight_pct=MAX_PRE_BUY_WEIGHT_PCT):
+    """回傳單一標的在買進後不超過 max_weight_pct（預設 32%）的前提下仍可買進的最大金額。"""
+    cur_val = (safe_float((holdings.get(ticker) or {}).get("market_value_twd"), 0.0) or 0.0) + float(pending_added_twd or 0.0)
+    return max(0.0, float(nav or 0.0) * (float(max_weight_pct) / 100.0) - cur_val)
+
+
+def _extract_market_ctx(brief):
+    taiex = (brief.get("market_index") or {}).get("發行量加權股價指數") or {}
+    flow0 = (brief.get("institutional_flows_5d") or [{}])[0] if brief.get("institutional_flows_5d") else {}
+    macro = _extract_macro(brief.get("macro_highlights"))
+    return {
+        "taiex_close": safe_float(taiex.get("close_index")),
+        "taiex_chg": safe_float(taiex.get("change_pct")),
+        "foreign_bil": safe_float(flow0.get("foreign_billion")),
+        "total_3insti_bil": safe_float(flow0.get("total_billion")),
+        "us10y": safe_float((macro.get("US_10Y_YIELD") or {}).get("value")),
+        "vix": safe_float((macro.get("INTL_VIX") or {}).get("value")),
+        "sox_val": safe_float((macro.get("INTL_SOX_INDEX") or {}).get("value")),
+        "sox_yoy": safe_float((macro.get("INTL_SOX_INDEX") or {}).get("yoy_pct")),
+    }
+
+
+def refresh_rule_briefing(new_state, brief, decision, news_headlines=None):
+    """於成交結算後重產盤後簡報，確保總資產、現金比重、Alpha 與風控提示與帳本 100% 一致。"""
+    post_portfolio = {
+        "cash_twd": new_state.get("cash_twd", 0.0),
+        "pending_high_div_cash_twd": new_state.get("pending_high_div_cash_twd", 0.0),
+        "holdings": list((new_state.get("holdings") or {}).values()),
+        "totals": new_state.get("totals") or {},
+        "benchmark_0050": new_state.get("benchmark_0050") or {},
+    }
+    post_alerts = compute_risk_and_guardrails(
+        new_state, {"portfolio_nav": [], "benchmark_0050_nav": []}
+    )["rebalance_alerts"]
+    return _build_briefing_markdown(
+        as_of=new_state.get("last_decision_date") or brief["as_of_date"],
+        portfolio=post_portfolio,
+        orders=decision.get("orders") or [],
+        top_action=new_state.get("last_action") or decision.get("action") or "HOLD",
+        top_reason=new_state.get("last_reason") or decision.get("reason") or "",
+        market_ctx=_extract_market_ctx(brief),
+        news_headlines=news_headlines,
+        alerts=post_alerts,
+    )
 
 SEMI_CORE_TICKERS = ("2330", "0052", "00891")
 CATEGORY_TARGETS = (
@@ -211,31 +260,16 @@ def evaluate_rule_based_decision(brief, news_headlines=None):
     days_since_trade = _days_between(brief.get("last_trade_date"), as_of)
 
     # 提取大盤、籌碼與總經訊號
-    taiex = (brief.get("market_index") or {}).get("發行量加權股價指數") or {}
-    taiex_close = safe_float(taiex.get("close_index"))
-    taiex_chg = safe_float(taiex.get("change_pct"))
-    flow0 = (brief.get("institutional_flows_5d") or [{}])[0] if brief.get("institutional_flows_5d") else {}
-    foreign_bil = safe_float(flow0.get("foreign_billion"))
-    total_3insti_bil = safe_float(flow0.get("total_billion"))
-    macro = _extract_macro(brief.get("macro_highlights"))
-    us10y = safe_float((macro.get("US_10Y_YIELD") or {}).get("value"))
-    vix = safe_float((macro.get("INTL_VIX") or {}).get("value"))
-    sox_val = safe_float((macro.get("INTL_SOX_INDEX") or {}).get("value"))
-    sox_yoy = safe_float((macro.get("INTL_SOX_INDEX") or {}).get("yoy_pct"))
-
-    market_ctx = {
-        "taiex_close": taiex_close,
-        "taiex_chg": taiex_chg,
-        "foreign_bil": foreign_bil,
-        "total_3insti_bil": total_3insti_bil,
-        "us10y": us10y,
-        "vix": vix,
-        "sox_val": sox_val,
-        "sox_yoy": sox_yoy,
-    }
+    market_ctx = _extract_market_ctx(brief)
+    taiex_close = market_ctx["taiex_close"]
+    taiex_chg = market_ctx["taiex_chg"]
+    foreign_bil = market_ctx["foreign_bil"]
+    us10y = market_ctx["us10y"]
+    vix = market_ctx["vix"]
 
     orders = []
     sim_cash = cash
+    added_by_ticker = {}
 
     # ------------------------------------------------------------------
     # Rule 1：高股息除息現金累積 >= NT$10,000，優先再投入市值型 ETF
@@ -246,21 +280,22 @@ def evaluate_rule_based_decision(brief, news_headlines=None):
             a = assets_by_code.get(code)
             if not _is_buy_eligible(code, a):
                 continue
-            w = safe_float((holdings.get(code) or {}).get("weight_pct"), 0.0) or 0.0
-            if w >= 33.0:
+            cap_room = _single_ticker_budget_cap(code, holdings, nav, added_by_ticker.get(code, 0.0), MAX_PRE_BUY_WEIGHT_PCT)
+            if cap_room < 1_000.0:
                 continue
             sa = safe_float(a.get("score_a"), 60.0)
             sb = safe_float(a.get("score_b"), 50.0)
-            cap_candidates.append((sa * 0.6 + sb * 0.4, code, a))
+            cap_candidates.append((sa * 0.6 + sb * 0.4, code, a, cap_room))
         if cap_candidates:
             cap_candidates.sort(key=lambda x: x[0], reverse=True)
-            _, best_code, best_asset = cap_candidates[0]
+            _, best_code, best_asset, cap_room = cap_candidates[0]
             px = safe_float(best_asset.get("close_price"), 0.0)
-            shares = _calc_affordable_shares(best_code, min(pending_div, sim_cash), sim_cash, px, fee_cfg)
+            shares = _calc_affordable_shares(best_code, min(pending_div, sim_cash, cap_room), sim_cash, px, fee_cfg)
             if shares > 0:
                 gross = round(shares * px, 2)
                 fee, _ = calc_trade_costs("BUY", best_code, gross, fee_cfg)
                 sim_cash = max(0.0, sim_cash - gross - fee)
+                added_by_ticker[best_code] = added_by_ticker.get(best_code, 0.0) + gross
                 m_note = _build_asset_metric_note(best_asset)
                 rsn = truncate_reason(
                     f"高股息待再投入達NT${pending_div:,.0f}，依紀律轉投入市值型{best_code}(@{_fmt_price(px)}，{m_note})複利滾存。"
@@ -357,7 +392,8 @@ def evaluate_rule_based_decision(brief, news_headlines=None):
                         continue
                     w = safe_float((holdings.get(c) or {}).get("weight_pct"), 0.0) or 0.0
                     chg = safe_float(a.get("change_pct"), 0.0) or 0.0
-                    if w >= 30.0 or chg > 2.5:
+                    cap_room = _single_ticker_budget_cap(c, holdings, nav, added_by_ticker.get(c, 0.0), MAX_PRE_BUY_WEIGHT_PCT)
+                    if w >= 30.0 or chg > 2.5 or cap_room < 10_000.0:
                         continue
                     if c == "2330":
                         pe = safe_float(a.get("pe_ratio"))
@@ -370,15 +406,15 @@ def evaluate_rule_based_decision(brief, news_headlines=None):
                         sb = safe_float(a.get("score_b"), 45.0)
                         dip_bonus = 6.0 if chg <= -1.0 else (2.0 if chg < 0 else 0.0)
                         score = sb * 0.55 + sa * 0.45 + dip_bonus
-                    eligible.append((score, c, a))
+                    eligible.append((score, c, a, cap_room))
                 if eligible:
                     eligible.sort(key=lambda x: x[0], reverse=True)
-                    cat_gaps.append((gap, cat_label, eligible[0][1], eligible[0][2]))
+                    cat_gaps.append((gap, cat_label, eligible[0][1], eligible[0][2], eligible[0][3]))
 
             if cat_gaps:
                 cat_gaps.sort(key=lambda x: x[0], reverse=True)
-                gap_val, cat_label, pick_code, pick_asset = cat_gaps[0]
-                budget = min(nav * 0.18, max(0.0, sim_cash - nav * 0.15))
+                gap_val, cat_label, pick_code, pick_asset, pick_cap_room = cat_gaps[0]
+                budget = min(nav * 0.18, max(0.0, sim_cash - nav * 0.15), pick_cap_room)
                 if budget >= 10_000.0:
                     px = safe_float(pick_asset.get("close_price"), 0.0)
                     shares = _calc_affordable_shares(pick_code, budget, sim_cash, px, fee_cfg)
@@ -386,6 +422,7 @@ def evaluate_rule_based_decision(brief, news_headlines=None):
                         gross = round(shares * px, 2)
                         fee, _ = calc_trade_costs("BUY", pick_code, gross, fee_cfg)
                         sim_cash = max(0.0, sim_cash - gross - fee)
+                        added_by_ticker[pick_code] = added_by_ticker.get(pick_code, 0.0) + gross
                         if trigger_ramp and not trigger_dip:
                             trig_txt = f"現金偏高{cash_pct:.0f}%且距上次交易{days_since_trade}天" if holdings else f"空手現金{cash_pct:.0f}%建立首筆底倉"
                         else:

@@ -74,6 +74,28 @@ class TestShouldSkip(unittest.TestCase):
         self.assertFalse(should_skip("schedule", "garbage", self.NOW)[0])
         self.assertFalse(should_skip("schedule", "2026-11-25T11:00:00Z", self.NOW)[0])
 
+    def test_late_backup_skipped_when_same_slot_already_synced(self):
+        # Cloudflare 於 12:03Z 已完成晚班同步；GitHub 備援排程 (12:17Z) 拖到 15:59Z 才啟動，應跳過避免半夜白跑
+        skip, reason = should_skip(
+            "schedule",
+            "2026-12-25T12:03:00Z",
+            utc(2026, 12, 25, 15, 59),
+            min_gap_minutes=90,
+            cron="17 12 * * 1-5",
+        )
+        self.assertTrue(skip)
+        self.assertIn("略過", reason)
+
+        # 若上次成功更新是更早的 08:33Z 午班，則晚班備援仍須執行
+        skip_prev, _ = should_skip(
+            "schedule",
+            "2026-12-25T08:33:00Z",
+            utc(2026, 12, 25, 15, 59),
+            min_gap_minutes=90,
+            cron="17 12 * * 1-5",
+        )
+        self.assertFalse(skip_prev)
+
 
 if __name__ == "__main__":
     unittest.main()

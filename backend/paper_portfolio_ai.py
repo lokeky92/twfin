@@ -35,7 +35,7 @@ from paper_portfolio import (  # noqa: E402
     validate_and_apply_decision,
 )
 
-from paper_portfolio_rules import evaluate_rule_based_decision  # noqa: E402
+from paper_portfolio_rules import evaluate_rule_based_decision, refresh_rule_briefing  # noqa: E402
 
 GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
 DEFAULT_MODEL_CHAIN = ("openai/gpt-4.1", "openai/gpt-4o-mini", "openai/gpt-4o")
@@ -459,6 +459,10 @@ def run_daily_portfolio_manager(
             force=False,
             decision_source=src_name,
         )
+        if src_name == "rule_cloud":
+            new_state["last_briefing_md"] = refresh_rule_briefing(
+                new_state, brief, dec, news_headlines=headlines
+            )
         save_state(new_state, state_path)
         append_trade_logs(rows, log_path)
         if state_path == DEFAULT_STATE_PATH:

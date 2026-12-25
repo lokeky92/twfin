@@ -200,8 +200,16 @@ def _load_macro_and_assets(cur):
     for r in cur.fetchall():
         d = dict(r)
         code = d["metric_code"]
-        macro_series.setdefault(code, []).append(d)
+        macro_series.setdefault(code, []).append({
+            "period_covered": d["period_covered"],
+            "cleaned_value": d["cleaned_value"],
+            "mom_pct": d["mom_pct"],
+            "yoy_pct": d["yoy_pct"],
+        })
         macro_latest[code] = d
+    for code in list(macro_series):
+        if len(macro_series[code]) > 120:
+            macro_series[code] = macro_series[code][-120:]
 
     cur.execute("""
         SELECT a.*, s.publisher, s.source_url

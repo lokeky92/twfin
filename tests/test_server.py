@@ -201,10 +201,11 @@ class TestServerAPI(unittest.TestCase):
         self.assertIn("<!-- twfin-snapshot-slot -->", shell)
         self.assertNotIn('src="assets/', shell)
         self.assertLess(len(shell), 700 * 1024)
-        # data.json：合法 JSON、縮排輸出 (git diff 以行為單位)、結尾有換行
+        # data.json：合法精簡 JSON (縮減傳輸與 Worker 負擔)、結尾有換行
         data = json.loads(data_text)
         self.assertIn("data_provenance", data)
-        self.assertGreater(data_text.count("\n"), 1000)
+        self.assertEqual(data_text.count("\n"), 1)
+        self.assertNotIn("\n ", data_text)
         self.assertTrue(data_text.endswith("\n"))
         # 兩者組合 = 單檔離線版
         from snapshot_bundle import inline_snapshot

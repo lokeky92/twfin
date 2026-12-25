@@ -570,6 +570,42 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
                 if v is not None:
                     os.environ[k] = v
 
+    def test_rule3_respects_32pct_single_holding_pre_buy_cap(self):
+        import paper_portfolio_rules as ppr
+
+        # 0050 已佔 25%（NT$ 250,000），買進上限應被壓在 32% - 25% = 7%（NT$ 70,000）以內
+        hs = [
+            {"ticker": "0050", "name": "元大台灣50", "shares": 2777, "last_price": 90.0, "market_value_twd": 250_000.0, "weight_pct": 25.0, "unrealized_pnl_pct": 0.0},
+            {"ticker": "00713", "name": "元大台灣高息低波", "shares": 3384, "last_price": 59.1, "market_value_twd": 200_000.0, "weight_pct": 20.0, "unrealized_pnl_pct": 0.0},
+        ]
+        dec = ppr.evaluate_rule_based_decision(self._base_brief(cash=550_000.0, holdings=hs, last_trade_date="2026-12-10"))
+        self.assertEqual(dec["action"], "BUY")
+        od = dec["orders"][0]
+        if od["ticker"] == "0050":
+            post_weight = (250_000.0 + od["shares"] * od["price"]) / 1_000_000.0 * 100.0
+            self.assertLessEqual(post_weight, 32.01)
+
+    def test_post_trade_briefing_matches_settled_nav_and_cash(self):
+        keys = ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "TWFIN_AI_BASE_URL")
+        saved = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            res = pp_ai.run_daily_portfolio_manager(
+                state_path=self.state_path,
+                log_path=self.log_path,
+                data_json_path=self.data_json_path,
+                news_fetcher=lambda: [],
+            )
+            self.assertEqual(res["status"], "applied")
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            briefing = st.get("last_briefing_md", "")
+            self.assertIn(f"NT$ {st['totals']['total_nav_twd']:,.0f}", briefing)
+            self.assertIn(f"NT$ {st['cash_twd']:,.0f}", briefing)
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()

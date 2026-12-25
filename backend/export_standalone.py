@@ -74,8 +74,8 @@ def build_shell():
 
 
 def serialize_data(payload):
-    """data.json 的內容：縮排輸出，讓 git diff 以「行」為單位，只看到真正變動的欄位。"""
-    return json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+    """data.json 的內容：精簡 JSON 輸出以大幅縮減檔案體積並加速 Cloudflare Worker 與瀏覽器載入。"""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 def build_bundle(payload):

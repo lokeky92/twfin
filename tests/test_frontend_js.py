@@ -1658,19 +1658,30 @@ vm.runInContext(`STATE = {
 ctx.renderPaperPortfolio();
 const htmlAll = container.innerHTML;
 const srcLabel = ctx.ppSourceLabel('rule_cloud');
+const csvOut = ctx.buildPaperPortfolioCsv([
+  { date: '2026-12-18', action: 'HOLD', ticker: '-', name: '續抱觀望', shares: 0, price: 0, gross_amount: 0, fee: 0, tax: 0, net_cash_flow: 0, cash_after: 697742, total_nav: 995942, cum_return_pct: -0.41, benchmark_0050_nav: 987081, benchmark_0050_return_pct: -1.29, alpha_pct: 0.88, decision_source: 'rule_cloud', reason: '續抱,測試"引號"' },
+  { date: '2026-12-10', action: 'BUY', ticker: '0050', name: '元大台灣50', shares: 2000, price: 91.1, gross_amount: 182200, fee: 156, tax: 0, net_cash_flow: -182356, cash_after: 817644, total_nav: 999742, cum_return_pct: -0.03, benchmark_0050_nav: 999145, benchmark_0050_return_pct: -0.09, alpha_pct: 0.06, decision_source: 'rule_cloud', reason: '首筆買進' },
+]);
 ctx.setPpLogFilter('TRADES');
 const htmlTrades = container.innerHTML;
-console.log(JSON.stringify({ htmlAll, htmlTrades, srcLabel }));
+console.log(JSON.stringify({ htmlAll, htmlTrades, srcLabel, csvOut }));
 """
         r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["srcLabel"], "自動量化經理")
         self.assertIn("ppTradeReasonsCard", out["htmlAll"])
+        self.assertIn("ppAllocCard", out["htmlAll"])
+        self.assertIn("exportPaperPortfolioCsv", out["htmlAll"])
+        self.assertIn("ppMarketTooltip", out["htmlAll"])
+        self.assertIn("ppCurveTooltip", out["htmlAll"])
         self.assertIn("買入理由：", out["htmlAll"])
         self.assertIn("建立市值核心底倉理由XYZ", out["htmlAll"])
         self.assertIn("自動量化經理", out["htmlAll"])
         self.assertIn("無再平衡需求續抱理由ABC", out["htmlAll"])
+        self.assertTrue(out["csvOut"].startswith("\ufeffdate,action,ticker"))
+        self.assertLess(out["csvOut"].index("2026-12-10"), out["csvOut"].index("2026-12-18"))
+        self.assertIn('"續抱,測試""引號"""', out["csvOut"])
         # Filter TRADES should hide HOLD row inside #ppLogCard
         self.assertNotIn("無再平衡需求續抱理由ABC", out["htmlTrades"])
         self.assertIn("建立市值核心底倉理由XYZ", out["htmlTrades"])

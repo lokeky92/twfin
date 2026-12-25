@@ -1850,6 +1850,61 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
   line-height: 1.6;
   color: var(--text-body);
 }
+.pp-alloc-list { display: flex; flex-direction: column; gap: 10px; }
+.pp-alloc-row { display: flex; flex-direction: column; gap: 5px; }
+.pp-alloc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-body);
+}
+.pp-alloc-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  overflow: visible;
+}
+.pp-alloc-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.pp-alloc-target {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: rgba(248, 250, 252, 0.85);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.pp-chart-wrap {
+  position: relative;
+  max-width: 920px;
+}
+.pp-chart-tooltip {
+  display: none;
+  position: absolute;
+  top: 10px;
+  z-index: 20;
+  min-width: 170px;
+  max-width: 280px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
 .pp-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));

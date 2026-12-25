@@ -43,18 +43,33 @@ def parse_cron_time(cron):
     return hour, minute
 
 
-def schedule_delay_minutes(cron, now):
-    """排程預定時間 (UTC) 到 now 的延遲分鐘數；取最近一次已過的預定時間，跨午夜也正確。"""
+def _last_scheduled_time(cron, now):
+    """取得 cron 最近一次 <= now 的預定 UTC 時間；不支援格式回傳 None。"""
     t = parse_cron_time(cron)
     if t is None:
         return None
     scheduled = now.replace(hour=t[0], minute=t[1], second=0, microsecond=0)
     if scheduled > now:   # 預定時間在「現在之後」代表指的是前一天
         scheduled -= timedelta(days=1)
+    return scheduled
+
+
+def schedule_delay_minutes(cron, now):
+    """排程預定時間 (UTC) 到 now 的延遲分鐘數；取最近一次已過的預定時間，跨午夜也正確。"""
+    scheduled = _last_scheduled_time(cron, now)
+    if scheduled is None:
+        return None
     return round((now - scheduled).total_seconds() / 60.0, 1)
 
 
-def should_skip(event_name, last_update_iso, now, min_gap_minutes=DEFAULT_MIN_GAP_MINUTES):
+def should_skip(
+    event_name,
+    last_update_iso,
+    now,
+    min_gap_minutes=DEFAULT_MIN_GAP_MINUTES,
+    cron=None,
+    slot_lead_minutes=30,
+):
     """回傳 (skip: bool, reason: str)。"""
     if event_name != "schedule":
         return False, f"事件為 {event_name}，一律執行"
@@ -66,6 +81,10 @@ def should_skip(event_name, last_update_iso, now, min_gap_minutes=DEFAULT_MIN_GA
         return False, "上次更新時間在未來 (時鐘異常)，照常執行"
     if age_min < min_gap_minutes:
         return True, f"資料庫 {age_min:.0f} 分鐘前才剛更新 (< {min_gap_minutes} 分鐘)，略過這次備援排程"
+    if cron:
+        sched = _last_scheduled_time(cron, now)
+        if sched is not None and last >= sched - timedelta(minutes=slot_lead_minutes):
+            return True, f"本排程時段 ({cron} UTC) 已於 {last.strftime('%H:%M')}Z 完成更新，略過遲到的備援排程"
     return False, f"資料庫已 {age_min:.0f} 分鐘未更新，執行同步"
 
 
@@ -107,7 +126,7 @@ def main():
     cron = os.environ.get("EVENT_SCHEDULE", "")
 
     last = _last_db_update(repo, args.tag, args.asset) if event == "schedule" and repo else None
-    skip, reason = should_skip(event, last, now, args.min_gap_minutes)
+    skip, reason = should_skip(event, last, now, args.min_gap_minutes, cron=cron)
 
     lines = [f"### 排程閘門", f"- 事件：`{event}`"]
     delay = schedule_delay_minutes(cron, now) if event == "schedule" else None
