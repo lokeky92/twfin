@@ -1867,6 +1867,61 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent-blue
   line-height: 1.6;
   color: var(--text-body);
 }
+.pp-alloc-list { display: flex; flex-direction: column; gap: 10px; }
+.pp-alloc-row { display: flex; flex-direction: column; gap: 5px; }
+.pp-alloc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-body);
+}
+.pp-alloc-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-soft);
+  overflow: visible;
+}
+.pp-alloc-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.pp-alloc-target {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: rgba(248, 250, 252, 0.85);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.pp-chart-wrap {
+  position: relative;
+  max-width: 920px;
+}
+.pp-chart-tooltip {
+  display: none;
+  position: absolute;
+  top: 10px;
+  z-index: 20;
+  min-width: 170px;
+  max-width: 280px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
 .pp-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -9815,17 +9870,90 @@ function paperPortfolioMarketChart(pp) {
     </div>`;
   }
 
+  const groupsByDate = {};
+  groups.forEach(g => { groupsByDate[g.date] = g; });
+  window.__PP_MARKET_CHART__ = { pts, W, H, PL, PR, PT, PB, source: PP_MARKET_CHART_SOURCE, groupsByDate };
+
   return `
-    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="大盤走勢與模擬買賣點標記圖" style="max-width:920px; display:block;">
-      ${grid}
-      ${areaPts ? `<polygon points="${areaPts}" fill="rgba(56,189,248,0.10)"/>` : ''}
-      <polyline points="${linePts}" fill="none" stroke="#38bdf8" stroke-width="2.3"/>
-      ${latestMarker}
-      ${markersSvg}
-      ${xLabels}
-    </svg>
+    <div class="pp-chart-wrap" id="ppMarketChartWrap">
+      <svg id="ppMarketSvg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="大盤走勢與模擬買賣點標記圖" style="max-width:920px; display:block;"
+        onmousemove="onPpMarketHover(event)" ontouchmove="onPpMarketHover(event)" onmouseleave="onPpMarketLeave()">
+        ${grid}
+        ${areaPts ? `<polygon points="${areaPts}" fill="rgba(56,189,248,0.10)"/>` : ''}
+        <polyline points="${linePts}" fill="none" stroke="#38bdf8" stroke-width="2.3"/>
+        ${latestMarker}
+        ${markersSvg}
+        <line id="ppMarketCrossX" x1="0" x2="0" y1="${PT}" y2="${H - PB}" stroke="#e2e8f0" stroke-opacity="0.55" stroke-dasharray="3 3" style="display:none; pointer-events:none;"/>
+        <circle id="ppMarketHoverDot" cx="0" cy="0" r="5" fill="#38bdf8" stroke="#0b1120" stroke-width="2" style="display:none; pointer-events:none;"/>
+        ${xLabels}
+      </svg>
+      <div id="ppMarketTooltip" class="pp-chart-tooltip"></div>
+    </div>
     ${pillsHtml}
     ${detailHtml}`;
+}
+
+function ppGetPointerX(evt, svg) {
+  const rect = svg.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return null;
+  const pt = (evt.touches && evt.touches[0]) ? evt.touches[0] : evt;
+  if (!pt || !Number.isFinite(pt.clientX)) return null;
+  return { clientX: pt.clientX, rect };
+}
+
+function onPpMarketHover(evt) {
+  const meta = window.__PP_MARKET_CHART__;
+  const svg = document.getElementById('ppMarketSvg');
+  const tip = document.getElementById('ppMarketTooltip');
+  const cross = document.getElementById('ppMarketCrossX');
+  const dot = document.getElementById('ppMarketHoverDot');
+  if (!meta || !svg || !tip || !meta.pts.length) return;
+  const info = ppGetPointerX(evt, svg);
+  if (!info) return;
+  const viewX = ((info.clientX - info.rect.left) / info.rect.width) * meta.W;
+  const plotW = meta.W - meta.PL - meta.PR;
+  const n = meta.pts.length;
+  const rawIdx = n === 1 ? 0 : Math.round(((viewX - meta.PL) / plotW) * (n - 1));
+  const idx = Math.max(0, Math.min(n - 1, rawIdx));
+  const vals = meta.pts.map(p => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-6) { lo *= 0.99; hi *= 1.01; }
+  const pad = (hi - lo) * 0.14;
+  lo -= pad; hi += pad;
+  const cx = meta.PL + (n === 1 ? plotW / 2 : idx * plotW / (n - 1));
+  const cy = meta.PT + (hi - meta.pts[idx][1]) * (meta.H - meta.PT - meta.PB) / (hi - lo);
+  if (cross) {
+    cross.setAttribute('x1', cx.toFixed(1));
+    cross.setAttribute('x2', cx.toFixed(1));
+    cross.style.display = 'inline';
+  }
+  if (dot) {
+    dot.setAttribute('cx', cx.toFixed(1));
+    dot.setAttribute('cy', cy.toFixed(1));
+    dot.style.display = 'inline';
+  }
+  const [dt, val] = meta.pts[idx];
+  const prev = idx > 0 ? meta.pts[idx - 1][1] : null;
+  const chgPct = (prev && prev > 0) ? ((val / prev - 1) * 100) : null;
+  const valTxt = meta.source === '0050' ? val.toFixed(2) : Math.round(val).toLocaleString('zh-TW');
+  const chgTxt = chgPct != null ? ` (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)` : '';
+  const grp = meta.groupsByDate && meta.groupsByDate[dt];
+  const tradeLine = grp
+    ? `<div style="margin-top:3px; color:#fbbf24;">📌 ${esc(grp.items.map(it => `${it.action} ${it.ticker} ${it.shares}股`).join('、'))}</div>`
+    : '';
+  tip.innerHTML = `<div style="font-weight:700; color:#f8fafc;">${esc(dt)}</div>
+    <div>${meta.source === '0050' ? '0050' : '加權指數'}：<strong>${esc(valTxt)}</strong>${esc(chgTxt)}</div>${tradeLine}`;
+  const pctLeft = (cx / meta.W) * 100;
+  tip.style.left = pctLeft > 65 ? 'auto' : `${Math.max(2, pctLeft + 2)}%`;
+  tip.style.right = pctLeft > 65 ? `${Math.max(2, 100 - pctLeft + 2)}%` : 'auto';
+  tip.style.display = 'block';
+}
+
+function onPpMarketLeave() {
+  ['ppMarketCrossX', 'ppMarketHoverDot', 'ppMarketTooltip'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
 }
 
 function reloadPaperPortfolioPage() {
@@ -9925,14 +10053,152 @@ function paperPortfolioLineChart(curve) {
     return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${dash ? 1.8 : 2.5}" ${dash ? 'stroke-dasharray="5 4"' : ''}/>`;
   };
 
+  window.__PP_CURVE_CHART__ = {
+    dates: curve.dates, pArr, bArr,
+    pNav: curve.portfolio_nav || [], bNav: curve.benchmark_0050_nav || [],
+    W, H, PL, PR, PT, PB, lo, hi,
+  };
   const first = curve.dates[0], last = curve.dates[n - 1];
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="模擬投組與 0050 含息基準累積報酬對照" style="max-width:900px;">
-    ${grid}${zeroLine}
-    ${poly(bArr, '#94a3b8', true)}
-    ${poly(pArr, '#10b981', false)}
-    <text x="${PL}" y="${H - 6}" font-size="11" fill="#9aabc6">${esc(first)}</text>
-    <text x="${W - PR}" y="${H - 6}" font-size="11" fill="#9aabc6" text-anchor="end">${esc(last)}</text>
-  </svg>`;
+  return `<div class="pp-chart-wrap" id="ppCurveChartWrap">
+    <svg id="ppCurveSvg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="模擬投組與 0050 含息基準累積報酬對照" style="max-width:900px; display:block;"
+      onmousemove="onPpCurveHover(event)" ontouchmove="onPpCurveHover(event)" onmouseleave="onPpCurveLeave()">
+      ${grid}${zeroLine}
+      ${poly(bArr, '#94a3b8', true)}
+      ${poly(pArr, '#10b981', false)}
+      <line id="ppCurveCrossX" x1="0" x2="0" y1="${PT}" y2="${H - PB}" stroke="#e2e8f0" stroke-opacity="0.55" stroke-dasharray="3 3" style="display:none; pointer-events:none;"/>
+      <circle id="ppCurveDotB" cx="0" cy="0" r="4.5" fill="#94a3b8" stroke="#0b1120" stroke-width="1.8" style="display:none; pointer-events:none;"/>
+      <circle id="ppCurveDotP" cx="0" cy="0" r="5" fill="#10b981" stroke="#0b1120" stroke-width="1.8" style="display:none; pointer-events:none;"/>
+      <text x="${PL}" y="${H - 6}" font-size="11" fill="#9aabc6">${esc(first)}</text>
+      <text x="${W - PR}" y="${H - 6}" font-size="11" fill="#9aabc6" text-anchor="end">${esc(last)}</text>
+    </svg>
+    <div id="ppCurveTooltip" class="pp-chart-tooltip"></div>
+  </div>`;
+}
+
+function onPpCurveHover(evt) {
+  const meta = window.__PP_CURVE_CHART__;
+  const svg = document.getElementById('ppCurveSvg');
+  const tip = document.getElementById('ppCurveTooltip');
+  const cross = document.getElementById('ppCurveCrossX');
+  const dotP = document.getElementById('ppCurveDotP');
+  const dotB = document.getElementById('ppCurveDotB');
+  if (!meta || !svg || !tip || !meta.dates.length) return;
+  const info = ppGetPointerX(evt, svg);
+  if (!info) return;
+  const viewX = ((info.clientX - info.rect.left) / info.rect.width) * meta.W;
+  const plotW = meta.W - meta.PL - meta.PR;
+  const n = meta.dates.length;
+  const idx = Math.max(0, Math.min(n - 1, n === 1 ? 0 : Math.round(((viewX - meta.PL) / plotW) * (n - 1))));
+  const cx = meta.PL + (n === 1 ? plotW / 2 : idx * plotW / (n - 1));
+  const pRet = Number(meta.pArr[idx]);
+  const bRet = Number(meta.bArr[idx]);
+  const yOf = v => meta.PT + (meta.hi - v) * (meta.H - meta.PT - meta.PB) / (meta.hi - meta.lo);
+  if (cross) { cross.setAttribute('x1', cx.toFixed(1)); cross.setAttribute('x2', cx.toFixed(1)); cross.style.display = 'inline'; }
+  if (dotP && Number.isFinite(pRet)) { dotP.setAttribute('cx', cx.toFixed(1)); dotP.setAttribute('cy', yOf(pRet).toFixed(1)); dotP.style.display = 'inline'; }
+  if (dotB && Number.isFinite(bRet)) { dotB.setAttribute('cx', cx.toFixed(1)); dotB.setAttribute('cy', yOf(bRet).toFixed(1)); dotB.style.display = 'inline'; }
+  const alpha = (Number.isFinite(pRet) && Number.isFinite(bRet)) ? (pRet - bRet) : null;
+  const pNavTxt = meta.pNav[idx] != null ? `（${ppFmtTwd(meta.pNav[idx])}）` : '';
+  const bNavTxt = meta.bNav[idx] != null ? `（${ppFmtTwd(meta.bNav[idx])}）` : '';
+  tip.innerHTML = `<div style="font-weight:700; color:#f8fafc;">${esc(meta.dates[idx])}</div>
+    <div style="color:#6ee7b7;">模擬投組：${Number.isFinite(pRet) ? `${pRet >= 0 ? '+' : ''}${pRet.toFixed(2)}%` : 'N/A'} ${esc(pNavTxt)}</div>
+    <div style="color:#cbd5e1;">0050 基準：${Number.isFinite(bRet) ? `${bRet >= 0 ? '+' : ''}${bRet.toFixed(2)}%` : 'N/A'} ${esc(bNavTxt)}</div>
+    ${alpha != null ? `<div style="color:#7dd3fc;">超額 Alpha：<strong>${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%</strong></div>` : ''}`;
+  const pctLeft = (cx / meta.W) * 100;
+  tip.style.left = pctLeft > 65 ? 'auto' : `${Math.max(2, pctLeft + 2)}%`;
+  tip.style.right = pctLeft > 65 ? `${Math.max(2, 100 - pctLeft + 2)}%` : 'auto';
+  tip.style.display = 'block';
+}
+
+function onPpCurveLeave() {
+  ['ppCurveCrossX', 'ppCurveDotP', 'ppCurveDotB', 'ppCurveTooltip'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+}
+
+function buildPaperPortfolioCsv(logs) {
+  const cols = [
+    'date', 'action', 'ticker', 'name', 'shares', 'price', 'gross_amount', 'fee', 'tax',
+    'net_cash_flow', 'cash_after', 'total_nav', 'cum_return_pct',
+    'benchmark_0050_nav', 'benchmark_0050_return_pct', 'alpha_pct', 'decision_source', 'reason',
+  ];
+  const escCsv = val => {
+    const s = String(val == null ? '' : val);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = Array.isArray(logs) ? [...logs].reverse() : [];
+  const lines = [cols.join(',')];
+  rows.forEach(r => { lines.push(cols.map(c => escCsv(r[c])).join(',')); });
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+function exportPaperPortfolioCsv() {
+  const _notify = (m, k) => (typeof notifyUser === 'function' ? notifyUser(m, k) : null);
+  const pp = STATE && STATE.paper_portfolio;
+  const logs = (pp && Array.isArray(pp.logs)) ? pp.logs : [];
+  const asOf = (pp && pp.state && pp.state.totals && pp.state.totals.as_of_date) || 'latest';
+  const csv = buildPaperPortfolioCsv(logs);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `twfin_paper_portfolio_log_${asOf}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  _notify('✅ 已匯出模擬投組帳本 CSV', 'success');
+}
+
+function renderPpAllocationBars(st) {
+  const tot = (st && st.totals) || {};
+  const nav = Number(tot.total_nav_twd || st.initial_capital_twd || 1000000);
+  const holdings = Object.values((st && st.holdings) || {});
+  const buckets = [
+    { label: '市值型核心 (0050 / 006208 / 0052)', target: 40, color: '#38bdf8', codes: ['0050', '006208', '0052'], val: 0 },
+    { label: '核心半導體 (2330 / 00891)', target: 20, color: '#a78bfa', codes: ['2330', '00891'], val: 0 },
+    { label: '高股息現金流 (00713 / 0056 / 00878 / 00919)', target: 20, color: '#10b981', codes: ['00713', '0056', '00878', '00919'], val: 0 },
+  ];
+  let otherVal = 0;
+  holdings.forEach(h => {
+    const mv = Number(h.market_value_twd || 0);
+    const b = buckets.find(x => x.codes.includes(h.ticker));
+    if (b) b.val += mv;
+    else otherVal += mv;
+  });
+  buckets.push({ label: '防禦可用現金', target: 20, color: '#f59e0b', codes: [], val: Number(st.cash_twd || 0) });
+  if (otherVal > 0) buckets.push({ label: '其他部位', target: 0, color: '#94a3b8', codes: [], val: otherVal });
+  const rowsHtml = buckets.map(b => {
+    const pct = nav > 0 ? Math.max(0, (b.val / nav) * 100) : 0;
+    const diff = pct - b.target;
+    const diffTxt = Math.abs(diff) < 1.5
+      ? '<span class="badge badge-grade-A">均衡</span>'
+      : (diff < 0
+        ? `<span class="badge badge-grade-B">缺口 ${Math.abs(diff).toFixed(1)}%</span>`
+        : `<span class="badge badge-grade-C">超配 +${diff.toFixed(1)}%</span>`);
+    const widthPct = Math.min(100, (pct / 60) * 100);
+    const targetLeft = Math.min(100, (b.target / 60) * 100);
+    return `<div class="pp-alloc-row">
+      <div class="pp-alloc-head">
+        <span><strong>${esc(b.label)}</strong></span>
+        <span>${pct.toFixed(1)}% / 目標 ${b.target}%（${ppFmtTwd(b.val)}） ${diffTxt}</span>
+      </div>
+      <div class="pp-alloc-track">
+        <div class="pp-alloc-fill" style="width:${widthPct.toFixed(1)}%; background:${b.color};"></div>
+        ${b.target > 0 ? `<div class="pp-alloc-target" style="left:${targetLeft.toFixed(1)}%;" title="目標權重 ${b.target}%"></div>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  return `<div id="ppAllocCard" class="pp-panel">
+    <div class="pp-panel-head" style="margin-bottom:8px;">
+      <div>
+        <div class="pp-panel-title">目標配置 vs 目前資產比例（40 / 20 / 20 / 20）</div>
+        <div class="pp-panel-desc">白色虛線為策略目標權重，方便一眼掌握下一次分批補強或缺口方向</div>
+      </div>
+      <span class="badge badge-grade-B">總資產 ${ppFmtTwd(nav)}</span>
+    </div>
+    <div class="pp-alloc-list">${rowsHtml}</div>
+  </div>`;
 }
 
 function loadPaperPortfolioIntoAnalyzer() {
@@ -10240,6 +10506,7 @@ function renderPaperPortfolio() {
         </div>
       </div>
       <div class="pp-chart-controls">
+        <button class="btn btn-outline btn-sm" onclick="exportPaperPortfolioCsv()">📥 匯出帳本 CSV</button>
         <button class="btn btn-outline btn-sm" onclick="loadPaperPortfolioIntoAnalyzer()">帶入 ETF 穿透診斷器</button>
       </div>
     </div>
@@ -10301,6 +10568,8 @@ function renderPaperPortfolio() {
         </div>
         ${alertsHtml}
       </div>
+
+      ${renderPpAllocationBars(st)}
 
       <div id="ppMarketChartCard" class="pp-panel">
         <div class="pp-panel-head">
