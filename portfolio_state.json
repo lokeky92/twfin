@@ -2,7 +2,7 @@
   "schema_version": 1,
   "account_name": "長天期台股模擬投資組合",
   "created_at": "2026-12-18T23:15:56+08:00",
-  "updated_at": "2026-12-30T20:03:46+08:00",
+  "updated_at": "2026-12-31T20:05:01+08:00",
   "initial_capital_twd": 1000000.0,
   "cash_twd": 184962.0,
   "fee_config": {
@@ -50,12 +50,12 @@
       "asset_type": "ETF",
       "shares": 3900,
       "avg_cost": 90.6415,
-      "last_price": 91.5,
+      "last_price": 90.9,
       "first_buy_date": "2026-12-10",
-      "market_value_twd": 356850.0,
-      "unrealized_pnl_twd": 3348.15,
-      "unrealized_pnl_pct": 0.95,
-      "weight_pct": 35.14
+      "market_value_twd": 354510.0,
+      "unrealized_pnl_twd": 1008.15,
+      "unrealized_pnl_pct": 0.29,
+      "weight_pct": 35.1
     },
     "00713": {
       "ticker": "00713",
@@ -63,12 +63,12 @@
       "asset_type": "ETF",
       "shares": 2000,
       "avg_cost": 59.951,
-      "last_price": 58.3,
+      "last_price": 58.35,
       "first_buy_date": "2026-12-10",
-      "market_value_twd": 116600.0,
-      "unrealized_pnl_twd": -3302.0,
-      "unrealized_pnl_pct": -2.75,
-      "weight_pct": 11.48
+      "market_value_twd": 116700.0,
+      "unrealized_pnl_twd": -3202.0,
+      "unrealized_pnl_pct": -2.67,
+      "weight_pct": 11.55
     },
     "2330": {
       "ticker": "2330",
@@ -76,12 +76,12 @@
       "asset_type": "STOCK",
       "shares": 80,
       "avg_cost": 2066.7625,
-      "last_price": 2175.0,
+      "last_price": 2150.0,
       "first_buy_date": "2026-12-23",
-      "market_value_twd": 174000.0,
-      "unrealized_pnl_twd": 8659.0,
-      "unrealized_pnl_pct": 5.24,
-      "weight_pct": 17.14
+      "market_value_twd": 172000.0,
+      "unrealized_pnl_twd": 6659.0,
+      "unrealized_pnl_pct": 4.03,
+      "weight_pct": 17.03
     },
     "0056": {
       "ticker": "0056",
@@ -89,12 +89,12 @@
       "asset_type": "ETF",
       "shares": 4000,
       "avg_cost": 44.6983,
-      "last_price": 45.76,
+      "last_price": 45.46,
       "first_buy_date": "2026-12-28",
-      "market_value_twd": 183040.0,
-      "unrealized_pnl_twd": 4246.8,
-      "unrealized_pnl_pct": 2.38,
-      "weight_pct": 18.03
+      "market_value_twd": 181840.0,
+      "unrealized_pnl_twd": 3046.8,
+      "unrealized_pnl_pct": 1.7,
+      "weight_pct": 18.0
     }
   },
   "benchmark_0050": {
@@ -105,9 +105,9 @@
     "initial_fee_twd": 855,
     "dividends_reinvested_twd": 0.0,
     "processed_ex_dates": [],
-    "last_price": 91.5,
-    "nav_twd": 1003532.03,
-    "return_pct": 0.35,
+    "last_price": 90.9,
+    "nav_twd": 996951.49,
+    "return_pct": -0.3,
     "methodology": "初始日扣除單次買進手續費後全額買入 0050 並持有，除息當日按收盤價自動再投入（無未來資料）"
   },
   "dividends_received": [
@@ -122,18 +122,18 @@
   ],
   "pending_high_div_cash_twd": 2500.0,
   "totals": {
-    "as_of_date": "2026-12-30",
-    "market_value_twd": 830490.0,
-    "total_nav_twd": 1015452.0,
-    "cum_return_pct": 1.55,
-    "alpha_vs_0050_pct": 1.2,
+    "as_of_date": "2026-12-31",
+    "market_value_twd": 825050.0,
+    "total_nav_twd": 1010012.0,
+    "cum_return_pct": 1.0,
+    "alpha_vs_0050_pct": 1.3,
     "total_fees_paid_twd": 698,
     "total_tax_paid_twd": 0,
     "total_dividends_twd": 2500.0,
     "realized_pnl_twd": 0.0
   },
-  "last_decision_date": "2026-12-30",
+  "last_decision_date": "2026-12-31",
   "last_action": "HOLD",
-  "last_reason": "加權39,076(+0.78%)、外資-164.4億、美債10Y 5.04%；距前次交易僅2天冷卻期內且無再平衡訊號，續抱觀望。",
-  "last_briefing_md": "### 【台股長天期模擬投組盤後簡報｜2026-12-30｜量化紀律投組經理】\n- **目前總資產與累積報酬率**：NT$ 1,015,452（累積報酬 `+1.55%`｜可用現金 NT$ 184,962，現金比重 18.2%）\n- **與同期買進持有 0050 對照**：0050 含息基準 NT$ 1,003,532（`+0.35%`）｜投組超額報酬 `+1.20%`\n- **今日操作（HOLD）與逐筆買賣理由**：\n  - **HOLD 續抱觀望**：加權39,076(+0.78%)、外資-164.4億、美債10Y 5.04%；距前次交易僅2天冷卻期內且無再平衡訊號，續抱觀望。\n- **大盤、籌碼與總經環境摘要**：加權指數 39,075.91（+0.78%）｜外資 -164.4 億｜三大法人 -85.4 億｜費半 9,635｜美債10Y 5.04%｜VIX 15.43\n- **今日關注財經頭條**：\n  - 三大法人買賣超 – 外資買超(2454)聯發科、(2317)鴻海，投信買超(8299)群聯、(3653)健策，法人合計買超378.42億元 - 永豐金證券\n  - 三大法人》賣超85.43億元！外資終結連4買、反手大砍164億，投信逆勢加碼這5檔 | 下班經濟學 | 財經 - 風傳媒\n  - 台股重返39,000點背後的雙面現實：台積電獨撐九成漲點、外資空單破10.4萬口 - 理財周刊\n- **後續觀察重點與風險提示**：\n  - 單一持股 0050 權重達 35.1%（超過 35% 集中度警戒線），建議評估分批再平衡。\n  - 待再投入高股息現金：NT$ 2,500（達 NT$ 10,000 將自動優先再投入市值型 ETF）。\n  - 嚴守排除清單：不買進 `00406A`、`00400A`、`00631L` 與任何主動型／Covered Call／槓反 ETF。"
+  "last_reason": "加權38,835(-0.62%)、外資-214.7億、美債10Y 5.07%；距前次交易僅3天冷卻期內且無再平衡訊號，續抱觀望。",
+  "last_briefing_md": "### 【台股長天期模擬投組盤後簡報｜2026-12-31｜量化紀律投組經理】\n- **目前總資產與累積報酬率**：NT$ 1,010,012（累積報酬 `+1.00%`｜可用現金 NT$ 184,962，現金比重 18.3%）\n- **與同期買進持有 0050 對照**：0050 含息基準 NT$ 996,951（`-0.30%`）｜投組超額報酬 `+1.30%`\n- **今日操作（HOLD）與逐筆買賣理由**：\n  - **HOLD 續抱觀望**：加權38,835(-0.62%)、外資-214.7億、美債10Y 5.07%；距前次交易僅3天冷卻期內且無再平衡訊號，續抱觀望。\n- **大盤、籌碼與總經環境摘要**：加權指數 38,835.27（-0.62%）｜外資 -214.7 億｜三大法人 -199.3 億｜費半 9,491｜美債10Y 5.07%｜VIX 15.55\n- **今日關注財經頭條**：\n  - 三大法人買賣超 – 外資買超(2454)聯發科、(2317)鴻海，投信買超(8299)群聯、(3653)健策，法人合計買超378.42億元 - 永豐金證券\n  - 【Follow法人】封關日外資提款台積電近78億元！聯電也遭調節 反手掃貨台新新光金逾5萬張 - Yahoo股市\n  - 2026年股市總回顧》外資狂賣逾3.5兆元！三大法人全年提款近4兆元，這檔股票遭狠砍124 萬張 - 風傳媒\n- **後續觀察重點與風險提示**：\n  - 單一持股 0050 權重達 35.1%（超過 35% 集中度警戒線），建議評估分批再平衡。\n  - 待再投入高股息現金：NT$ 2,500（達 NT$ 10,000 將自動優先再投入市值型 ETF）。\n  - 嚴守排除清單：不買進 `00406A`、`00400A`、`00631L` 與任何主動型／Covered Call／槓反 ETF。"
 }
