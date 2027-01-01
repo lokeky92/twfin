@@ -4,6 +4,8 @@
 所有後端模組應由此取得「現在時間」，避免在 UTC 主機 (GitHub Actions / Render / Docker)
 上以 datetime.now() 加上 "+08:00" 字尾，造成時間戳整整差 8 小時。
 """
+import gzip
+import http.client
 import json
 import logging
 import ssl
@@ -11,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -62,6 +65,7 @@ _USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TWFin-Research-Engine/1
 # 證交所 www.twse.com.tw 的 RWD JSON 端點官方建議每 3 秒最多 1 次，過快會被暫時封鎖 IP
 HOST_MIN_INTERVAL_SEC = {
     "www.twse.com.tw": 3.0,
+    "www.tpex.org.tw": 1.5,
 }
 DEFAULT_MIN_INTERVAL_SEC = 0.5
 
@@ -103,7 +107,20 @@ def _respect_rate_limit(host):
 def _is_retryable(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code == 429 or exc.code >= 500
-    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError))
+    return isinstance(
+        exc,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            ssl.SSLError,
+            EOFError,
+            gzip.BadGzipFile,
+            zlib.error,
+            json.JSONDecodeError,
+        ),
+    )
 
 
 def describe_error(exc):
@@ -130,9 +147,26 @@ def fetch_json(url, timeout=15, retries=3, backoff_sec=2.0):
             break
         _respect_rate_limit(host)
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": _USER_AGENT,
+                    "Accept": "application/json",
+                    "Accept-Encoding": "gzip, deflate",
+                },
+            )
             with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                headers = getattr(resp, "headers", None)
+                encoding = (headers.get("Content-Encoding", "") if headers else "").lower().strip()
+                raw = resp.read()
+                if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                elif "deflate" in encoding:
+                    try:
+                        raw = zlib.decompress(raw)
+                    except zlib.error:
+                        raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+                data = json.loads(raw.decode("utf-8"))
             _block_streak[host] = 0
             return data
         except Exception as exc:  # noqa: BLE001 — 由 _is_retryable 判斷

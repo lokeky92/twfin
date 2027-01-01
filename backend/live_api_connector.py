@@ -23,7 +23,7 @@ from common import fetch_json, now_iso, now_tw
 from data_health import SOURCES, classify, critical_failures, minguo_ym_to_iso, parse_date
 
 
-def _fetch_json(url, timeout=15):
+def _fetch_json(url, timeout=30):
     return fetch_json(url, timeout=timeout)
 
 
@@ -378,7 +378,7 @@ def run_live_ingestion():
     summary = {}
     results = {}   # source_key -> dict(ok, count, date, error)
 
-    def attempt(key, url, parser, timeout=15):
+    def attempt(key, url, parser, timeout=30):
         """執行單一來源；任何例外都只標記該來源失敗，不影響其他來源。parser(raw) -> (資料, 筆數, 資料日期)。"""
         try:
             parsed, count, date = parser(_fetch_json(url, timeout=timeout))
