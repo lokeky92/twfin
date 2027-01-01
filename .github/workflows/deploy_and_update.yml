@@ -91,8 +91,10 @@ jobs:
 
       - name: Run TWSE / TPEx / MOPS live pipeline & export dashboard
         env:
-          # 選用：FRED 免費金鑰 (美國公債殖利率、聯邦資金利率、VIX)。沒設定就略過這幾個指標，其餘照常更新
+          # 選用：FRED 免費金鑰 (美國公債殖利率、聯邦資金利率、VIX、廣義美元指數 DTWEXBGS)。沒設定就略過這幾個指標，其餘照常更新
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          # 選用：Twelve Data 正式授權免費金鑰 (美股 13 檔 ETF 每日收盤行情)。未設定就安全略過，絕不使用非官方來源
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           # 預設使用零金鑰確定性量化紀律投組經理 (rule_engine_v1)；若自行設定 OPENAI_API_KEY / GITHUB_MODELS_TOKEN 則優先呼叫外部 LLM
           GITHUB_TOKEN: ${{ github.token }}
         run: python backend/run_pipeline.py --all

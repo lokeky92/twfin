@@ -29,7 +29,13 @@ from scenario_monitor import compute_scenario_monitor
 from strategy_sim import compute_strategy_sim
 from live_pulse import compute_home_pulse
 from live_scoring import compute_industry_metrics, flow_matrix, load_inputs as load_scoring_inputs
-from live_views import institutional_view, label_reports, macro_with_live_taiex
+from live_views import (
+    build_live_dq_checks,
+    institutional_view,
+    label_reports,
+    macro_series_with_live_taiex,
+    macro_with_live_taiex,
+)
 from snapshot_bundle import inline_snapshot
 from paper_portfolio import (
     PortfolioError,
@@ -95,7 +101,7 @@ LIVE_SECTIONS = ["上市櫃月營收與估值 (MOPS/TWSE/TPEx)", "三大法人�
                  "前瞻追蹤回測 (每日評分快照 × 類股報酬指數)", "規則模擬器 (固定規則 × 類股報酬指數)",
                  "ETF 前瞻追蹤 (每日 A/B 評分快照 × 實際報酬)", "情境條件監控 (逐條用最新資料判定情境文字裡的條件)",
                  "總體指標：M1B／M2、外匯存底、CPI、景氣燈號、五大銀行放款利率、海關出口、外銷訂單、新台幣匯率、全體月營收 (央行／國發會／財政部／經濟部／MOPS)；設定 FRED 金鑰後加入美債殖利率、聯邦資金利率、VIX、廣義美元指數",
-                 "美股 13 檔 ETF、費城半導體指數 (SOX) 與美元指數 (DXY) 公開日線與評分",
+                 "美股 13 檔 ETF 每日收盤行情與評分（Twelve Data 正式授權 API，需設定 TWELVE_DATA_API_KEY）；美元強弱由 FRED 官方廣義美元指數 (DTWEXBGS) 提供",
                  "資產配置流向矩陣與首頁八大資金池卡片 (由官方總經／法人／ETF 即時數據自動更新)",
                  "ETF 每日／每週／每月／重大事件報告 (涵蓋台美 28 檔即時行情)",
                  "三大法人逐日列的融資餘額 (證交所) 與外資臺股期貨未平倉 (期交所；只能從開始抓的那天起累積)",
@@ -151,6 +157,7 @@ def get_dashboard_payload(use_cache=True):
     payload = dict(cached)
     payload["multi_agent_center"] = get_multi_agent_state()
     payload["paper_portfolio"] = load_paper_portfolio_payload()
+    payload["dq_checks"] = build_live_dq_checks(payload)
     return payload
 
 
@@ -555,6 +562,7 @@ def _build_dashboard_base():
         cur2.close()
     payload["institutional_flows"] = institutional_view(institutional_flows, daily_ind, {i["industry_id"]: i["industry_name"] for i in industries})
     payload["macro_latest"] = macro_with_live_taiex(payload["macro_latest"], live_indices)
+    payload["macro_series"] = macro_series_with_live_taiex(payload["macro_series"], live_indices)
     payload["research_reports"] = label_reports(research_reports)
     # 情境條件監控：用上面已換成即時值的總體指標與法人資料，逐條判定情境文字裡的條件 (不產生機率)
     payload["scenario_monitor"] = compute_scenario_monitor(payload)

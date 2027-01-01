@@ -84,7 +84,7 @@ def main():
         build_and_compute_etf_center(shared_insti_map=shared_map)
         print("Live ETF (TW):", apply_live_etf())
         try:
-            print("Live ETF (US & SOX/DXY):", apply_live_us_etf())
+            print("Live ETF (US / Twelve Data):", apply_live_us_etf())
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=美股即時行情更新失敗::{type(_e).__name__}: {_e}")
         try:

@@ -378,17 +378,71 @@ class TestInstitutionalView(unittest.TestCase):
 
 class TestMacroAndReportLabels(unittest.TestCase):
     def test_taiex_replaced_by_live_close_others_untouched(self):
-        macro = [{"metric_code": "TW_TAIEX_INDEX", "cleaned_value": 38650.0, "period_covered": "2026-11-20"},
+        macro = [{"metric_code": "TW_TAIEX_INDEX", "cleaned_value": 38650.0, "period_covered": "2026-11-20",
+                  "fetched_at": "2026-11-22T00:55:00+08:00", "revision_version": "v1.0"},
                  {"metric_code": "TW_CPI_YOY", "cleaned_value": 2.33, "period_covered": "2026-10"}]
         rows = index_rows("發行量加權股價指數", [1.0, 0.4], start=39000.0)
+        rows[-1]["fetched_at"] = "2026-12-31T20:01:00+08:00"
         out = lv.macro_with_live_taiex(macro, rows)
         t = next(m for m in out if m["metric_code"] == "TW_TAIEX_INDEX")
         self.assertAlmostEqual(t["cleaned_value"], 39000.0 * 1.01 * 1.004, places=2)
         self.assertEqual(t["period_covered"], "2026-11-21")
+        self.assertEqual(t["fetched_at"], "2026-12-31T20:01:00+08:00")
+        self.assertTrue(str(t["revision_version"]).startswith("live"))
         self.assertAlmostEqual(t["prev_value"], 39000.0 * 1.01, places=2)
         self.assertIsNone(t["yoy_pct"])                                         # 沒有年增就是沒有，不寫 0
         self.assertEqual(next(m for m in out if m["metric_code"] == "TW_CPI_YOY")["cleaned_value"], 2.33)
         self.assertEqual(lv.macro_with_live_taiex(macro, []), macro)            # 沒有指數資料時原樣回傳
+
+    def test_macro_series_with_live_taiex_syncs_series(self):
+        series = {"TW_TAIEX_INDEX": [{"period_covered": "2026-11-20", "cleaned_value": 38650.0, "mom_pct": -6.19, "yoy_pct": 54.8}]}
+        rows = index_rows("發行量加權股價指數", [1.0, 0.4], start=39000.0)
+        out = lv.macro_series_with_live_taiex(series, rows)
+        self.assertEqual(len(out["TW_TAIEX_INDEX"]), 2)
+        self.assertEqual(out["TW_TAIEX_INDEX"][-1]["period_covered"], "2026-11-21")
+        self.assertAlmostEqual(out["TW_TAIEX_INDEX"][-1]["cleaned_value"], 39000.0 * 1.01 * 1.004, places=2)
+
+    def test_build_live_dq_checks_reflects_live_state_without_stale_alerts(self):
+        payload = {
+            "data_provenance": {
+                "last_live_ingestion": "2027-01-01T20:00:00+08:00",
+                "source_status": [{"source_key": "TWSE_MI_INDEX", "status": "OK"}],
+                "score_history": {"days": 26},
+            },
+            "macro_latest": [
+                {"metric_code": "TW_TAIEX_INDEX", "period_covered": "2026-12-31", "cleaned_value": 38835.27, "mom_pct": -0.62, "revision_version": "live (TWSE 官方日線指數)"},
+                {"metric_code": "TW_M1B_YOY", "period_covered": "2026-11", "cleaned_value": 5.0, "revision_version": "live (官方開放資料)"},
+                {"metric_code": "TW_EXPORT_ORDERS", "period_covered": "2026-11", "cleaned_value": 600.0, "revision_version": "live (官方開放資料)"},
+            ],
+            "etf_center": {
+                "etfs": [
+                    {"etf_code": "0050", "listing_market": "TW", "metrics_source": "live", "trade_date": "2026-12-31", "as_of_date": "2026-12-31"},
+                    {"etf_code": "VOO", "listing_market": "US", "metrics_source": "live", "trade_date": "2026-12-31", "as_of_date": "2026-12-31", "bid_price": None, "ask_price": None},
+                ]
+            },
+            "industries": [{"industry_id": "IND_BIO_RETAIL", "total_weighted_score": None}],
+            "multi_agent_center": {
+                "data_quality_audit": {
+                    "audited_at": "2027-01-01T20:03:00+08:00",
+                    "seven_statutory_checks": [
+                        {"check_no": 4, "status": "PASS", "detail": "覆蓋率 78%"},
+                        {"check_no": 5, "status": "PASS", "detail": "淨值與折溢價留空"},
+                        {"check_no": 6, "status": "WARNING", "detail": "仍有手寫內容：產業評分 1 列"},
+                        {"check_no": 7, "status": "PASS", "detail": "沒有重複列"},
+                    ],
+                }
+            },
+        }
+        checks = lv.build_live_dq_checks(payload)
+        self.assertEqual(len(checks), 7)
+        by_id = {c["check_id"]: c for c in checks}
+        self.assertEqual(by_id["CHK_SLA_01"]["status"], "PASS")
+        self.assertEqual(by_id["CHK_SLA_03"]["status"], "PASS")
+        self.assertEqual(by_id["CHK_ZSCORE_01"]["status"], "PASS")
+        self.assertEqual(by_id["CHK_MISSING_01"]["status"], "WARNING")
+        for c in checks:
+            self.assertEqual(c["check_timestamp"], "2027-01-01T20:03:00+08:00")
+            self.assertNotIn("2026-11-20", c["target_table_or_metric"])
 
     def test_handwritten_reports_lose_the_verified_label(self):
         out = lv.label_reports([{"report_id": "a", "update_status": "已驗證最新發布 (Verified Final)", "text_source": "seed"},

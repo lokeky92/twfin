@@ -1,5 +1,21 @@
 # 工作紀錄 (WORKLOG)
 
+## 2027-01-01
+
+### 完成項目（合規改造、資料補缺與過時檢核清理）
+- **美股 ETF 正式授權 API 合規改造**：完全移除 `backend/us_etf_live.py` 中的非官方 Yahoo Finance v8 端點、Stooq CSV 抓取與瀏覽器 `User-Agent` 偽裝（`common.py`、`paper_portfolio_ai.py`、`us_etf_live.py` 統一改採誠實識別 `twfin-research-bot/1.0`）。改接 **Twelve Data 官方 REST API**（`https://api.twelvedata.com/time_series`，以 `Authorization: apikey <TWELVE_DATA_API_KEY>` 驗證），並於 `.github/workflows/deploy_and_update.yml` 傳入 `secrets.TWELVE_DATA_API_KEY`。未設定金鑰、金鑰無效（401）或達配額上限（429）時安全略過並回報明確診斷，絕不使用非官方來源或假數字。
+- **美元指數與費半來源釐清**：不再透過非官方端點抓取 ICE DXY 或 PHLX SOX；美元強弱統一以 `macro_live.py` 既有的 **FRED 官方免費 API `DTWEXBGS`（廣義美元指數 `INTL_USD_BROAD`）** 提供。
+- **清除美股 13 檔 ETF 過時矛盾欄位**：清理 `backend/etf_engine.py`、`backend/us_etf_live.py` 與 `docs/data.json` 中 13 檔美股 ETF 殘留的過時 `as_of_date`（`2026-11-20`）、`bid_price`/`ask_price`/`bid_ask_spread_bps`、`primary_net_flow_value`、`return_3y_ann_pct`/`return_5y_ann_pct`/`twd_adjusted_1y_return_pct`、`weighted_roe_pct` 及過時 `missing_fields_note`（舊 11/20 費半崩跌敘述）。
+- **期交所 `2026-12-31` 外資期貨未平倉本機補缺**：雲端 GitHub Actions 存取期交所 OpenAPI 偶發 403，改以本機誠實識別單次合法查詢 `openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate`（HTTP 200），補回 `2026-12-31` 外資臺股期貨未平倉淨口數 `-102,910` 口至 `docs/data.json`。
+- **修復 `TW_TAIEX_INDEX` 與頂層 `dq_checks` 過時問題**：`backend/live_views.py` 與 `backend/server.py` 同步更新 `TW_TAIEX_INDEX` 的 `fetched_at`、`revision_version` 與 `macro_series.TW_TAIEX_INDEX`（不再停留在單筆 `2026-11-20`）；頂層 `dq_checks` 改由即時狀態與 `multi_agent_center.data_quality_audit` 動態產生，移除過時 `2026-11-22`／`2026-09`／`11/20` 假告警。
+
+### 近期資料來源現況更新
+- **經濟部外銷訂單（MOEA）**：目前雲端同步已正常回傳 `OK`（持續以誠實程式識別存取，若遇 403 即停不繞過）。
+- **期交所 OpenAPI（TAIFEX）**：雲端 GitHub 主機偶發回傳 HTTP 403，本機環境以誠實識別查詢可正常回傳 HTTP 200。
+- **美股 ETF（13 檔）**：已切換至 Twelve Data 官方 REST API，待於 GitHub Actions Secrets 設定 `TWELVE_DATA_API_KEY`（免費方案：8 次／分鐘、800 次／日）後即可每日自動更新收盤價與衍生評分。
+
+---
+
 ## 2026-11-28
 
 ### 目標

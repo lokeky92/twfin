@@ -54,7 +54,7 @@ def seed_and_compute_all():
         ("SRC_SITCA_TDCC", "投信投顧公會與集保結算所ETF申贖及股權分散", "金融監理與市場", "投信投顧公會 (SITCA) / 集保結算所 (TDCC)", "https://www.sitca.org.tw/ / https://www.tdcc.com.tw/", "B", "CSV_Download / Web_Public", 0, "免費公開", "機構公開統計查詢規範", "每日(ETF淨值與申贖) / 每週五(集保股權分散) / 每月(基金規模)", 2, "以證交所ETF成交與受益人數周報作為交叉驗證", "ACTIVE", NOW_STR),
         ("SRC_MOI", "內政部不動產資訊平台買賣移轉棟數", "房地產", "內政部地政司 / 六都地政局", "https://pip.moi.gov.tw/", "A", "CSV_Download / Web_Public", 0, "免費公開", "政府資料開放授權條款", "每月月初(六都買賣移轉) / 每季(房價指數)", 15, "搭配央行五大銀行新承做購屋貸款月報交叉核對", "ACTIVE", NOW_STR),
         ("SRC_FED_UST", "美國聯準會(Fed)與美國財政部公債殖利率", "國際", "Federal Reserve (FRED) / U.S. Treasury", "https://fred.stlouisfed.org/", "A", "OpenAPI (FRED API Key免費申請)", 1, "免費 (需申請FRED API Key)", "FRED Terms of Use (Public Domain / Citation Required)", "每日(殖利率/美元指數) / 每次FOMC會議", 1, "可直接抓取 U.S. Treasury 每日 XML/CSV 殖利率曲線，無須API Key", "ACTIVE", NOW_STR),
-        ("SRC_INTL_MKT", "國際市場指數與半導體數據 (SOX/NASDAQ/DXY)", "國際", "Yahoo Finance / SIA / 公開市場行情", "https://finance.yahoo.com/", "C", "Web_Public / CSV", 0, "免費公開 (商用即時行情需付費授權)", "僅供非商業內部研究分析", "每日收盤", 0, "若免費端點延遲，可選配付費財經API (如Polygon/FinMind/TEJ，詳列於成本評估)", "ACTIVE", NOW_STR)
+        ("SRC_INTL_MKT", "國際市場與美股 ETF 正式授權資料 (Twelve Data / FRED)", "國際", "Twelve Data / Federal Reserve (FRED)", "https://twelvedata.com/", "B", "Official REST API", 1, "免費層級需申請正式 API 金鑰 (TWELVE_DATA_API_KEY / FRED_API_KEY)", "依各官方 API 授權條款使用，不採用非官方爬蟲", "每日收盤", 0, "未設定金鑰或配額不足時安全略過並誠實留空，不使用非官方來源或假數字", "ACTIVE", NOW_STR)
     ]
     cur.executemany("""
         INSERT OR REPLACE INTO data_sources

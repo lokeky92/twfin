@@ -441,8 +441,10 @@ def apply_live_etf(conn=None, today=None, backfill_requests=None):
             if official_aum:          # 官方單位數算出的規模；1 月變化累積不足時留空，不沿用手寫舊值
                 fi = fund_info[code]
                 cur.execute("""UPDATE etf_master SET aum_value = ?, aum_unit = ?, aum_change_1m_pct = ?,
-                               tracking_index = COALESCE(?, tracking_index), inception_date = COALESCE(?, inception_date) WHERE etf_code = ?""",
-                            (am["aum_billion"], efi.UNIT, am["aum_change_1m_pct"], fi["tracking_index"], fi["inception"], code))
+                               tracking_index = COALESCE(?, tracking_index), inception_date = COALESCE(?, inception_date), as_of_date = ? WHERE etf_code = ?""",
+                            (am["aum_billion"], efi.UNIT, am["aum_change_1m_pct"], fi["tracking_index"], fi["inception"], m["last_date"], code))
+            else:
+                cur.execute("UPDATE etf_master SET as_of_date = ? WHERE etf_code = ?", (m["last_date"], code))
             if market != "TWSE":      # 上櫃 ETF：沒有買賣價差的官方來源，不沿用手寫值
                 cur.execute("UPDATE etf_daily_metrics SET bid_price = NULL, ask_price = NULL, bid_ask_spread_bps = NULL WHERE etf_code = ?", (code,))
             cur.execute("""

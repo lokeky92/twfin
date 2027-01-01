@@ -43,7 +43,7 @@ RSS_FEEDS = (
     "https://news.google.com/rss/search?q=%E5%8F%B0%E8%82%A1+%E5%8F%B0%E7%A9%8D%E9%9B%BB+%E4%B8%89%E5%A4%A7%E6%B3%95%E4%BA%BA&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
     "https://news.google.com/rss/search?q=%E8%B2%BB%E5%9F%8E%E5%8D%8A%E5%B0%8E%E9%AB%94+%E7%BE%8E%E5%82%B5%E6%AE%96%E5%88%A9%E7%8E%87+Fed&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
 )
-_USER_AGENT = "Mozilla/5.0 (compatible; TWFin-Portfolio-Manager/1.0)"
+_USER_AGENT = "twfin-research-bot/1.0"
 _FALLBACK_HTTP_CODES = {404, 413, 429}
 
 

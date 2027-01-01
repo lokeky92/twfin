@@ -1,114 +1,97 @@
 """
-美股 ETF（13 檔）與費城半導體指數（PHLX SOX）免金鑰每日即時行情模組
+美股 ETF（13 檔）正式授權 API 每日行情與雙軌評分模組
 
-來源（雙重免費公開來源 + 斷線保護）：
-1. Yahoo Finance v8 Chart JSON（免金鑰）：提供近 2 年逐日收盤價、成交量與股息除息紀錄 (events=div)
-2. Stooq 每日歷史 CSV（免金鑰）：作為 Yahoo 限流或異常時的自動備援來源
-
-紀律與防呆：
-- 若某標的兩邊都抓不到資料（或離線），僅記錄 warning 並保留既有資料庫／種子資料，絕不中止主排程。
-- 美股股票／REITs ETF 計入 30% 美國股息預扣稅估計年拖累，美股債券 ETF 屬投資組合利息免徵 30% 預扣稅。
-- 本模組完全獨立於台股 `etf_live.py`，且只有在 `etf_price_history` 確實存在美股 ETF 歷史列時才重算美股雙軌評分。
+合規與來源紀律：
+- 採用 Twelve Data 官方 REST API（`https://api.twelvedata.com/time_series`），由環境變數 `TWELVE_DATA_API_KEY`
+  以 HTTP `Authorization: apikey <key>` 標頭驗證，並使用誠實程式識別 `twfin-research-bot/1.0`。
+- 不使用非官方來源或偽裝瀏覽器標頭；ICE 美元指數 (DXY) 與費城半導體指數 (SOX) 不透過非官方端點抓取，
+  美元強弱由 `macro_live.py` 透過 FRED 官方免費 API（`DTWEXBGS` → `INTL_USD_BROAD`）提供。
+- 若 `TWELVE_DATA_API_KEY` 未設定、配額不足或 API 回傳錯誤，絕不以假數字或過時手寫值充數，
+  誠實保留空值／既有合法資料並輸出明確診斷原因（HTTP 狀態碼或未設定金鑰說明）。
+- 美股股票／REITs ETF 計入 30% 美國股息預扣稅估計年拖累（僅於取得真實配息率時計算），
+  美股債券與商品 ETF 屬投資組合利息或無配息，免徵 30% 預扣稅。
+- 本模組獨立於台股 `etf_live.py`，且每次執行均會清理美股 ETF 過時矛盾欄位（如買賣價差、淨值、
+  初級申贖、3／5 年手寫報酬與舊日期備註）。
 """
-import csv
-import io
 import json
+import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
 import etf_dividends as edv
 import etf_live as el
-from common import fmt_signed as _sg, logger, now_iso, safe_float as _num
+from common import describe_error, fmt_signed as _sg, logger, now_iso, safe_float as _num
 
 US_CORE_ETFS = ("VOO", "VTI", "VT")
 SOX_METRIC_CODE = "INTL_SOX_INDEX"
-SOX_INDEX_NAME = "PHLX_SOX"
-SOX_YAHOO_SYMBOL = "%5ESOX"
-SOX_STOOQ_SYMBOL = "^sox"
 DXY_METRIC_CODE = "INTL_DXY"
-DXY_INDEX_NAME = "ICE 美元指數 (DXY)"
-DXY_YAHOO_SYMBOL = "DX-Y.NYB"
-DXY_STOOQ_SYMBOL = "dx.f"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+USD_BROAD_METRIC_CODE = "INTL_USD_BROAD"
 
-URL_YAHOO_CHART_1 = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=2y&interval=1d&events=div"
-URL_YAHOO_CHART_2 = "https://query2.finance.yahoo.com/v8/finance/chart/{sym}?range=2y&interval=1d&events=div"
-URL_STOOQ_CSV = "https://stooq.com/q/d/l/?s={sym}&d1={d1}&d2={d2}&i=d"
+USER_AGENT = "twfin-research-bot/1.0"
+TWELVE_DATA_API_KEY_ENV = "TWELVE_DATA_API_KEY"
+URL_TWELVE_DATA_TIME_SERIES = "https://api.twelvedata.com/time_series"
+URL_TWELVE_DATA_DIVIDENDS = "https://api.twelvedata.com/dividends"
+# Twelve Data Basic 免費方案限制每分鐘 8 次請求（每日 800 次），預設間隔 8 秒避免觸發限流
+TWELVE_DATA_MIN_INTERVAL_SEC = 8.0
+
+US_NO_SOURCE_NOTE = (
+    "美股 ETF 行情需透過正式授權 API（Twelve Data，環境變數 TWELVE_DATA_API_KEY）取得每日收盤價與成交量；"
+    "買賣價差、淨值與折溢價、初級市場淨申贖、3／5 年報酬、換算台幣報酬與 ROE 無免費官方即時來源而留空不補造；"
+    "規模、費用率、追蹤誤差與持股權重為人工維護（非即時）。"
+)
 
 US_LABELS = dict(el.LABELS, a5="與美股核心互補性", b1="美股大盤環境", b2="相對成交熱度")
 
 
-def parse_yahoo_chart_json(payload):
+class TwelveDataAPIError(RuntimeError):
+    """Twelve Data 官方 API 回傳明確錯誤（如金鑰無效、配額超限或方案限制）。"""
+
+    def __init__(self, status_code, reason):
+        self.status_code = status_code
+        self.reason = reason
+        super().__init__(f"API {status_code}: {reason}" if status_code else str(reason))
+
+
+def _sanitize_error_text(text, api_key=None):
+    cleaned = " ".join(str(text or "").split())
+    if api_key:
+        cleaned = cleaned.replace(api_key, "***")
+    return cleaned[:160]
+
+
+def parse_twelvedata_time_series(payload):
     """
-    解析 Yahoo Finance v8 chart JSON：
-    回傳 (bars, dividends)：
-      - bars: [(iso_date, close_usd, volume_shares, turnover_usd)] 依日期遞增
-      - dividends: [(ex_iso_date, cash_per_share_usd)] 依日期遞增
+    解析 Twelve Data `/time_series` 官方 JSON 回應：
+    回傳依日期遞增的 bars：[(iso_date, close_usd, volume_shares, turnover_usd)]。
+    若回應為錯誤物件（status == 'error' 或非 200 code），丟出 TwelveDataAPIError。
     """
     if not isinstance(payload, dict):
-        return [], []
-    chart = payload.get("chart") or {}
-    results = chart.get("result") or []
-    if not results:
-        return [], []
-    res = results[0] or {}
-    timestamps = res.get("timestamp") or []
-    quote = ((res.get("indicators") or {}).get("quote") or [{}])[0] or {}
-    closes = quote.get("close") or []
-    vols = quote.get("volume") or []
+        return []
+    status = str(payload.get("status") or "").lower()
+    code = payload.get("code")
+    if status == "error" or (code is not None and str(code) != "200"):
+        msg = _sanitize_error_text(payload.get("message") or "unknown error")
+        raise TwelveDataAPIError(code, msg)
+
+    values = payload.get("values") or []
+    if not isinstance(values, list):
+        return []
 
     by_date = {}
-    for i, ts in enumerate(timestamps):
-        if ts is None or i >= len(closes):
+    for row in values:
+        if not isinstance(row, dict):
             continue
-        close = _num(closes[i])
-        if close is None or close <= 0:
-            continue
-        dt = datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
-        vol = _num(vols[i]) if i < len(vols) else None
-        if vol is not None and vol < 0:
-            vol = None
-        turnover = round(close * vol, 2) if (vol is not None and vol > 0) else None
-        by_date[dt] = (dt, round(close, 4), vol, turnover)
-
-    divs_raw = ((res.get("events") or {}).get("dividends") or {})
-    div_by_date = {}
-    if isinstance(divs_raw, dict):
-        for item in divs_raw.values():
-            if not isinstance(item, dict):
-                continue
-            ts = item.get("date")
-            amt = _num(item.get("amount"))
-            if ts is None or amt is None or amt <= 0:
-                continue
-            dt = datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
-            div_by_date[dt] = round(amt, 6)
-
-    bars = [by_date[k] for k in sorted(by_date)]
-    divs = [(k, div_by_date[k]) for k in sorted(div_by_date)]
-    return bars, divs
-
-
-def parse_stooq_csv(csv_text):
-    """解析 Stooq 每日行情 CSV -> [(iso_date, close, volume, turnover_usd)]。"""
-    text = str(csv_text or "").strip()
-    if not text or "Exceeded" in text or "No data" in text:
-        return []
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames or "Date" not in reader.fieldnames or "Close" not in reader.fieldnames:
-        return []
-    by_date = {}
-    for row in reader:
-        dt = str(row.get("Date") or "").strip()[:10]
+        dt = str(row.get("datetime") or "").strip()[:10]
         if len(dt) != 10 or dt[4] != "-" or dt[7] != "-":
             continue
-        close = _num(row.get("Close"))
+        close = _num(row.get("close"))
         if close is None or close <= 0:
             continue
-        vol = _num(row.get("Volume"))
+        vol = _num(row.get("volume"))
         if vol is not None and vol < 0:
             vol = None
         turnover = round(close * vol, 2) if (vol is not None and vol > 0) else None
@@ -116,48 +99,127 @@ def parse_stooq_csv(csv_text):
     return [by_date[k] for k in sorted(by_date)]
 
 
-def _http_get_text(url, timeout=15):
+def parse_twelvedata_dividends(payload):
+    """
+    解析 Twelve Data `/dividends` 官方 JSON 回應：
+    回傳依除息日遞增的 dividends：[(ex_iso_date, cash_per_share_usd)]。
+    若為方案限制或無配息資料則安全回傳空清單。
+    """
+    if not isinstance(payload, dict):
+        return []
+    if str(payload.get("status") or "").lower() == "error":
+        return []
+    items = payload.get("dividends") or []
+    if not isinstance(items, list):
+        return []
+    by_date = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        dt = str(item.get("ex_date") or "").strip()[:10]
+        amt = _num(item.get("amount"))
+        if len(dt) != 10 or dt[4] != "-" or dt[7] != "-" or amt is None or amt <= 0:
+            continue
+        by_date[dt] = round(amt, 6)
+    return [(k, by_date[k]) for k in sorted(by_date)]
+
+
+def _http_get_json(url, api_key, timeout=20, opener=None):
     req = urllib.request.Request(
         url,
         headers={
             "User-Agent": USER_AGENT,
-            "Accept": "application/json, text/csv, */*",
+            "Accept": "application/json",
+            "Authorization": f"apikey {api_key}",
         },
     )
+    if opener is not None:
+        raw = opener(req, timeout)
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8", errors="replace")
+        return json.loads(raw)
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
-def fetch_us_symbol(yahoo_sym, stooq_sym, start_date, end_date, timeout=15):
-    """先試 Yahoo v8 Chart (含配息)；若失敗或筆數不足則自動改抓 Stooq CSV。"""
-    for tmpl in (URL_YAHOO_CHART_1, URL_YAHOO_CHART_2):
-        try:
-            raw = _http_get_text(tmpl.format(sym=yahoo_sym), timeout=timeout)
-            bars, divs = parse_yahoo_chart_json(json.loads(raw))
-            if len(bars) >= 5:
-                return bars, divs, "yahoo"
-        except (urllib.error.URLError, json.JSONDecodeError, ValueError, OSError) as exc:
-            logger.debug("Yahoo chart %s 失敗（將嘗試備援）：%s", yahoo_sym, exc)
+def fetch_twelvedata_symbol(
+    symbol,
+    start_date,
+    end_date,
+    api_key=None,
+    timeout=20,
+    include_dividends=False,
+    opener=None,
+):
+    """
+    透過 Twelve Data 官方 REST API 擷取單一美股 ETF 日線行情（與選用配息）。
+    回傳 (bars, divs, source_name, error_reason)：
+      - 成功：(bars, divs, "twelvedata", None)
+      - 未設定金鑰或失敗：([], [], None, 明確診斷文字，絕不含金鑰值)
+    """
+    key = (api_key if api_key is not None else os.environ.get(TWELVE_DATA_API_KEY_ENV, "")).strip()
+    if not key:
+        return [], [], None, f"未設定 {TWELVE_DATA_API_KEY_ENV}"
 
-    d1 = start_date.strftime("%Y%m%d")
-    d2 = end_date.strftime("%Y%m%d")
+    params = urllib.parse.urlencode(
+        {
+            "symbol": symbol,
+            "interval": "1day",
+            "outputsize": 500,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+        }
+    )
+    ts_url = f"{URL_TWELVE_DATA_TIME_SERIES}?{params}"
     try:
-        raw_csv = _http_get_text(
-            URL_STOOQ_CSV.format(sym=urllib.parse.quote(stooq_sym), d1=d1, d2=d2),
-            timeout=timeout,
+        payload = _http_get_json(ts_url, key, timeout=timeout, opener=opener)
+        bars = parse_twelvedata_time_series(payload)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body_text = exc.read().decode("utf-8", errors="replace")
+            err_json = json.loads(body_text)
+            if isinstance(err_json, dict) and err_json.get("message"):
+                detail = f" ({_sanitize_error_text(err_json.get('message'), key)})"
+        except Exception:  # noqa: BLE001
+            pass
+        reason = f"HTTP {exc.code}{detail}"
+        logger.warning("Twelve Data %s 請求失敗：%s", symbol, reason)
+        return [], [], None, reason
+    except TwelveDataAPIError as exc:
+        reason = _sanitize_error_text(str(exc), key)
+        logger.warning("Twelve Data %s API 錯誤：%s", symbol, reason)
+        return [], [], None, reason
+    except (urllib.error.URLError, json.JSONDecodeError, ValueError, OSError) as exc:
+        reason = _sanitize_error_text(describe_error(exc), key)
+        logger.warning("Twelve Data %s 取得失敗：%s", symbol, reason)
+        return [], [], None, reason
+
+    if not bars:
+        return [], [], None, "回傳空資料（無有效日線收盤價）"
+
+    divs = []
+    if include_dividends:
+        div_params = urllib.parse.urlencode(
+            {
+                "symbol": symbol,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+            }
         )
-        bars = parse_stooq_csv(raw_csv)
-        if bars:
-            return bars, [], "stooq"
-    except (urllib.error.URLError, ValueError, OSError) as exc:
-        logger.warning("Stooq %s 取得失敗：%s", stooq_sym, exc)
-    return [], [], None
+        try:
+            div_payload = _http_get_json(f"{URL_TWELVE_DATA_DIVIDENDS}?{div_params}", key, timeout=timeout, opener=opener)
+            divs = parse_twelvedata_dividends(div_payload)
+        except Exception as exc:  # noqa: BLE001 — Basic 免費方案不含 /dividends，失敗不影響價格行情
+            logger.debug("Twelve Data %s 配息端點略過：%s", symbol, type(exc).__name__)
+
+    return bars, divs, "twelvedata", None
 
 
 def us_effective_drag_pct(asset_class, ter_pct, tracking_error_pct, dividend_yield_pct):
     """
-    依 Agent 01 + Agent 03 審查規則計算美股實質年化拖累：
+    計算美股實質年化拖累：
     - 股票與 REITs ETF：TER + 30% 股息預扣稅 + |Tracking Error|
     - 債券與商品 ETF：投資組合利息或無股息免 30% 預扣稅 → TER + |Tracking Error|
     """
@@ -168,28 +230,20 @@ def us_effective_drag_pct(asset_class, ter_pct, tracking_error_pct, dividend_yie
 
 
 def _us_asset_metrics(bars):
-    """沿用 el.compute_metrics 計算指標，但成交值換算為「億美元」(turnover / 1e8 與台股億元尺度同量級)。"""
-    m = el.compute_metrics(bars)
-    return m
-
-
-def _benchmark_metrics(cur, index_name=SOX_INDEX_NAME):
-    rows = [
-        (r["trade_date"], r["close_index"])
-        for r in cur.execute("SELECT trade_date, close_index FROM index_price_history WHERE index_name = ? ORDER BY trade_date", (index_name,))
-    ]
-    if not rows:
-        return None, []
-    m = el.compute_metrics([(d, c, None, None) for d, c in rows])
-    closes = [c for _d, c in rows]
-    r20 = el._returns(closes[-21:])
-    m["vol_20d"] = round(el.statistics.pstdev(r20) * el.math.sqrt(el.TRADING_DAYS) * 100, 2) if len(r20) >= 15 else None
-    return m, rows
+    """沿用 el.compute_metrics 計算指標，成交值單位換算為「億美元」(turnover / 1e8)。"""
+    return el.compute_metrics(bars)
 
 
 def _us_facts_for(etf, m, bench, corr_core, corr_bench, beta, div_yield_pct, drag_pct):
     is_taxed = etf.get("asset_class") in ("股票", "REITs不動產")
-    tax_note = f"含 30% 股息預扣稅估算總拖累 {drag_pct:.2f}%" if is_taxed else f"債券/商品免 30% 預扣稅，估計年拖累 {drag_pct:.2f}%"
+    if is_taxed:
+        tax_note = (
+            f"含 30% 股息預扣稅估算總拖累 {drag_pct:.2f}%"
+            if div_yield_pct is not None
+            else f"暫無配息率資料，未計入股息稅前估計年拖累 {drag_pct:.2f}%"
+        )
+    else:
+        tax_note = f"債券/商品免 30% 預扣稅，估計年拖累 {drag_pct:.2f}%"
     return {
         "a1": f"美股掛牌 {etf.get('asset_class', '')} ETF｜近 12 月現金配息率 {('%.2f%%' % div_yield_pct) if div_yield_pct is not None else 'N/A'}",
         "a2": f"最大單一持股 {_sg(etf.get('max_single'), 1, '%').lstrip('+')}、前十大 {_sg(etf.get('top10'), 1, '%').lstrip('+')}（人工維護）",
@@ -197,7 +251,7 @@ def _us_facts_for(etf, m, bench, corr_core, corr_bench, beta, div_yield_pct, dra
         "a4": f"費用率 {('%.3f%%' % etf['ter']) if etf.get('ter') is not None else 'N/A'}（{tax_note}）、20 日均成交值 {('%.2f 億美元' % m['turnover_20d_billion']) if m.get('turnover_20d_billion') else 'N/A'}",
         "a5": ("美股核心基準，不評互補性" if etf.get("code") in US_CORE_ETFS else f"與 VOO 日報酬相關係數 {('%.2f' % corr_core) if corr_core is not None else 'N/A'}"),
         "b1": f"S&P 500 (VOO) 相對 60 日均線 {_sg((bench or {}).get('vs_ma60_pct'), 1, '%')}、近 20 日波動 {_sg((bench or {}).get('vol_20d'), 1, '%').lstrip('+')}",
-        "b2": f"20 日均成交值 {('%.2f 億美元' % m['turnover_20d_billion']) if m.get('turnover_20d_billion') else 'N/A'}（公開行情估算）",
+        "b2": f"20 日均成交值 {('%.2f 億美元' % m['turnover_20d_billion']) if m.get('turnover_20d_billion') else 'N/A'}（授權 API 日線估算）",
         "b3": f"近 1 月 {_sg(m.get('ret_1m'), 1, '%')}、近 3 月 {_sg(m.get('ret_3m'), 1, '%')}（美元價格報酬）",
         "b4": f"價格位於近 1 年區間的 {('%.0f%%' % (m['pos_1y'] * 100)) if m.get('pos_1y') is not None else 'N/A'}",
         "b5": f"波動度 {_sg(m.get('vol_ann'), 1, '%').lstrip('+')}、距 1 年高點 {_sg(m.get('dd_from_high'), 1, '%')}、Beta(VOO) {('%.2f' % beta) if beta is not None else 'N/A'}",
@@ -238,50 +292,70 @@ def _us_build_texts(etf, m, bench, scores, facts, ca, cb, ta, tb):
     }
 
 
-def _update_index_macro(cur, rows, metric_code, label):
-    if not rows:
-        return None
-    obs_date, obs_close = rows[-1]
-    prev_val = rows[-2][1] if len(rows) >= 2 else None
-    mom_pct = round((obs_close / prev_val - 1.0) * 100.0, 2) if prev_val else None
-    yoy_pct = None
-    if len(rows) > 250 and rows[-251][1]:
-        yoy_pct = round((obs_close / rows[-251][1] - 1.0) * 100.0, 2)
-    cur.execute(
-        "DELETE FROM macro_observations WHERE metric_code = ? AND period_covered <= ? AND revision_version NOT LIKE 'live%'",
-        (metric_code, obs_date),
-    )
-    now = now_iso()
-    rev = "live (公開日線行情)"
-    existing = cur.execute(
-        "SELECT 1 FROM macro_observations WHERE metric_code = ? AND period_covered = ? AND revision_version = ?",
-        (metric_code, obs_date, rev),
-    ).fetchone()
-    note = f"{label} ({obs_date}) 由公開每日收盤行情自動更新"
-    if not existing:
-        cur.execute(
-            """INSERT INTO macro_observations
-               (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value, prev_value, mom_pct, yoy_pct, quality_grade, observation_type, revision_version, notes)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'B', 'DIRECT_STAT', ?, ?)""",
-            (metric_code, obs_date, obs_date, now, obs_close, obs_close, prev_val, mom_pct, yoy_pct, rev, note),
-        )
-    else:
-        cur.execute(
-            """UPDATE macro_observations SET raw_value = ?, cleaned_value = ?, prev_value = ?, mom_pct = ?, yoy_pct = ?, fetched_at = ?, notes = ?
-               WHERE metric_code = ? AND period_covered = ? AND revision_version = ?""",
-            (obs_close, obs_close, prev_val, mom_pct, yoy_pct, now, note, metric_code, obs_date, rev),
-        )
-    return {"date": obs_date, "close": obs_close, "yoy_pct": yoy_pct}
-
-
-def _update_sox_macro(cur, sox_rows):
-    return _update_index_macro(cur, sox_rows, SOX_METRIC_CODE, "費城半導體指數")
-
-
-def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
+def clean_stale_us_etf_fields(conn):
     """
-    補抓美股 ETF 與費半 (SOX) 公開日線行情並更新指標與雙軌評分。
-    僅處理已有歷史行情之美股 ETF，若完全離線且無歷史資料則安全回傳 {"applied": False}。
+    清理 13 檔美股 ETF 殘留的過時矛盾欄位：
+    - 移除無官方來源的買賣價差 (bid_price/ask_price/bid_ask_spread_bps)、淨值折溢價、
+      初級申贖淨額、3／5 年手寫報酬、換算台幣報酬與 ROE，一律留空 (NULL)。
+    - 將過時的 missing_fields_note（如 11/20 費半重挫、無缺失等）統一更新為誠實揭露說明。
+    - 將 etf_master.as_of_date 對齊至各美股 ETF 最新的 etf_daily_metrics.trade_date。
+    """
+    cur = conn.cursor()
+    us_codes = [r[0] for r in cur.execute("SELECT etf_code FROM etf_master WHERE listing_market = 'US' ORDER BY etf_code")]
+    cleaned = 0
+    for code in us_codes:
+        cur.execute(
+            """DELETE FROM etf_daily_metrics WHERE etf_code = ?
+               AND rowid NOT IN (SELECT MAX(rowid) FROM etf_daily_metrics WHERE etf_code = ?)""",
+            (code, code),
+        )
+        cur.execute(
+            """UPDATE etf_daily_metrics SET
+                   nav_price = NULL,
+                   premium_discount_pct = NULL,
+                   bid_price = NULL,
+                   ask_price = NULL,
+                   bid_ask_spread_bps = NULL,
+                   primary_net_flow_value = NULL,
+                   return_3y_ann_pct = NULL,
+                   return_5y_ann_pct = NULL,
+                   twd_adjusted_1y_return_pct = NULL,
+                   weighted_roe_pct = NULL,
+                   missing_fields_note = ?
+               WHERE etf_code = ?""",
+            (US_NO_SOURCE_NOTE, code),
+        )
+        row = cur.execute("SELECT trade_date FROM etf_daily_metrics WHERE etf_code = ? LIMIT 1", (code,)).fetchone()
+        if row and row["trade_date"]:
+            cur.execute("UPDATE etf_master SET as_of_date = ? WHERE etf_code = ?", (row["trade_date"], code))
+        cleaned += 1
+    return cleaned
+
+
+def _normalize_fetch_result(res):
+    if not isinstance(res, tuple):
+        return [], [], None, "fetcher 回傳格式無效"
+    if len(res) == 4:
+        return res
+    if len(res) == 3:
+        bars, divs, src = res
+        return bars, divs, src, (None if bars else "無回傳資料")
+    return [], [], None, "fetcher 回傳格式無效"
+
+
+def apply_live_us_etf(
+    conn=None,
+    today=None,
+    fetch_enabled=True,
+    fetcher=None,
+    api_key=None,
+    min_interval_sec=None,
+):
+    """
+    透過正式授權 API（Twelve Data）補抓美股 13 檔 ETF 日線行情並更新指標與雙軌評分。
+    - 每次執行一律清理美股 ETF 過時矛盾欄位。
+    - 若未設定 TWELVE_DATA_API_KEY（且未傳入測試用 fetcher），安全略過網路請求並回傳明確診斷；
+      若資料庫中亦無既有美股歷史行情，回傳 {"applied": False, "reason": ...}，絕不寫入假數字。
     """
     from db import get_connection
 
@@ -290,87 +364,114 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
     ym = f"{today.year}{today.month:02d}"
     own = conn is None
     conn = conn or get_connection()
-    fetch_fn = fetcher or fetch_us_symbol
+    key = (api_key if api_key is not None else os.environ.get(TWELVE_DATA_API_KEY_ENV, "")).strip()
+    interval = (
+        float(min_interval_sec)
+        if min_interval_sec is not None
+        else (0.0 if fetcher is not None else TWELVE_DATA_MIN_INTERVAL_SEC)
+    )
 
     try:
         cur = conn.cursor()
         us_codes = [r[0] for r in cur.execute("SELECT etf_code FROM etf_master WHERE listing_market = 'US' ORDER BY etf_code")]
         if not us_codes:
-            return {"applied": False, "reason": "無美股 ETF 主檔", "etfs": 0}
+            return {"applied": False, "reason": "無美股 ETF 主檔", "etfs": 0, "status": {}, "errors": {}}
+
+        clean_stale_us_etf_fields(conn)
+        conn.commit()
 
         fetched_count = 0
         fetch_failures = 0
+        status = {}
+        errors = {}
+
         if fetch_enabled:
-            today_str = today.isoformat()
-            done = {(r["etf_code"], r["ym"]): r["fetched_at"] for r in cur.execute("SELECT etf_code, ym, fetched_at FROM etf_history_fetch")}
-            targets = (
-                [(c, c, f"{c.lower()}.us") for c in us_codes]
-                + [
-                    ("_SOX", SOX_YAHOO_SYMBOL, SOX_STOOQ_SYMBOL),
-                    ("_DXY", DXY_YAHOO_SYMBOL, DXY_STOOQ_SYMBOL),
-                ]
-            )
-            us_div_rows = 0
-            for key, y_sym, s_sym in targets:
-                last_at = done.get((key, ym))
-                if last_at and str(last_at)[:10] >= today_str:
-                    continue
-                try:
-                    bars, divs, src = fetch_fn(y_sym, s_sym, start_date, today)
-                    if not bars:
-                        fetch_failures += 1
+            if fetcher is None and not key:
+                msg = f"略過：未設定 {TWELVE_DATA_API_KEY_ENV}（美股 ETF 正式授權 API 金鑰未設定，不使用非官方來源）"
+                logger.warning(msg)
+                status["TWELVE_DATA"] = msg
+            else:
+                today_str = today.isoformat()
+                done = {
+                    (r["etf_code"], r["ym"]): r["fetched_at"]
+                    for r in cur.execute("SELECT etf_code, ym, fetched_at FROM etf_history_fetch")
+                }
+                us_div_rows = 0
+                requested_any = False
+                for code in us_codes:
+                    last_at = done.get((code, ym))
+                    if last_at and str(last_at)[:10] >= today_str:
                         continue
+                    if requested_any and interval > 0:
+                        time.sleep(interval)
+                    requested_any = True
+                    try:
+                        if fetcher is not None:
+                            raw_res = fetcher(code, start_date, today)
+                        else:
+                            raw_res = fetch_twelvedata_symbol(code, start_date, today, api_key=key)
+                        bars, divs, _src, err = _normalize_fetch_result(raw_res)
+                    except Exception as exc:  # noqa: BLE001
+                        bars, divs, err = [], [], _sanitize_error_text(describe_error(exc), key)
+
+                    if err or not bars:
+                        fetch_failures += 1
+                        diag = err or "回傳空資料"
+                        errors[code] = diag
+                        logger.warning("美股 ETF %s 擷取失敗：%s", code, diag)
+                        # 金鑰無效 (401) 或達配額上限 (429) 時立即停止本輪請求，避免浪費額度或觸發封鎖
+                        if any(tok in diag for tok in ("HTTP 401", "API 401", "HTTP 429", "API 429")):
+                            status["TWELVE_DATA"] = f"中止：{diag}"
+                            break
+                        continue
+
                     now = now_iso()
-                    if key == "_SOX":
+                    cur.executemany(
+                        "INSERT OR REPLACE INTO etf_price_history VALUES (?,?,?,?,?,?)",
+                        [(code, d, c, v, t, "US") for d, c, v, t in bars],
+                    )
+                    if divs:
                         cur.executemany(
-                            "INSERT OR REPLACE INTO index_price_history VALUES (?,?,?)",
-                            [(SOX_INDEX_NAME, d, c) for d, c, _v, _t in bars],
+                            "INSERT OR REPLACE INTO etf_dividends VALUES (?,?,?,?,?)",
+                            [(code, ex_dt, amt, "US", now) for ex_dt, amt in divs],
                         )
-                    elif key == "_DXY":
-                        cur.executemany(
-                            "INSERT OR REPLACE INTO index_price_history VALUES (?,?,?)",
-                            [(DXY_INDEX_NAME, d, c) for d, c, _v, _t in bars],
-                        )
-                    else:
-                        cur.executemany(
-                            "INSERT OR REPLACE INTO etf_price_history VALUES (?,?,?,?,?,?)",
-                            [(key, d, c, v, t, "US") for d, c, v, t in bars],
-                        )
-                        if divs:
-                            cur.executemany(
-                                "INSERT OR REPLACE INTO etf_dividends VALUES (?,?,?,?,?)",
-                                [(key, ex_dt, amt, "US", now) for ex_dt, amt in divs],
-                            )
-                            us_div_rows += len(divs)
-                    cur.execute("INSERT OR REPLACE INTO etf_history_fetch VALUES (?,?,?,?,?)", (key, ym, "US", now, len(bars)))
+                        us_div_rows += len(divs)
+                    cur.execute("INSERT OR REPLACE INTO etf_history_fetch VALUES (?,?,?,?,?)", (code, ym, "US", now, len(bars)))
                     conn.commit()
                     fetched_count += 1
-                except Exception as exc:  # noqa: BLE001
-                    fetch_failures += 1
-                    logger.warning("美股即時行情擷取失敗 %s：%s: %s", key, type(exc).__name__, exc)
-            if us_div_rows:
-                cur.execute(
-                    "INSERT OR REPLACE INTO etf_dividend_fetch VALUES (?,?,?,?,?)",
-                    ("US", start_date.isoformat(), today_str, now_iso(), us_div_rows),
-                )
-                conn.commit()
 
-        sox_rows = [
-            (r["trade_date"], r["close_index"])
-            for r in cur.execute("SELECT trade_date, close_index FROM index_price_history WHERE index_name = ? ORDER BY trade_date", (SOX_INDEX_NAME,))
-        ]
-        sox_info = _update_sox_macro(cur, sox_rows) if sox_rows else None
-        dxy_rows = [
-            (r["trade_date"], r["close_index"])
-            for r in cur.execute("SELECT trade_date, close_index FROM index_price_history WHERE index_name = ? ORDER BY trade_date", (DXY_INDEX_NAME,))
-        ]
-        dxy_info = _update_index_macro(cur, dxy_rows, DXY_METRIC_CODE, "ICE 美元指數 (DXY)") if dxy_rows else None
+                if "TWELVE_DATA" not in status:
+                    if fetch_failures and not fetched_count:
+                        first_err = next(iter(errors.values()), "未知錯誤")
+                        status["TWELVE_DATA"] = f"失敗：{first_err}"
+                    elif fetch_failures:
+                        status["TWELVE_DATA"] = f"部分成功（成功 {fetched_count} / 失敗 {fetch_failures}）"
+                    else:
+                        status["TWELVE_DATA"] = "OK"
+
+                if us_div_rows:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO etf_dividend_fetch VALUES (?,?,?,?,?)",
+                        ("US", start_date.isoformat(), today_str, now_iso(), us_div_rows),
+                    )
+                    conn.commit()
+        else:
+            status["TWELVE_DATA"] = "略過：fetch_enabled=False"
 
         series = {c: el._series(cur, c) for c in us_codes}
         series = {c: s for c, s in series.items() if s}
         if not series:
             conn.commit()
-            return {"applied": False, "reason": "無美股 ETF 歷史行情", "etfs": 0, "sox": sox_info, "dxy": dxy_info, "fetch_failures": fetch_failures}
+            reason = status.get("TWELVE_DATA") or "無美股 ETF 歷史行情"
+            return {
+                "applied": False,
+                "reason": reason,
+                "etfs": 0,
+                "fetched": fetched_count,
+                "fetch_failures": fetch_failures,
+                "status": status,
+                "errors": errors,
+            }
 
         voo_raw = series.get("VOO") or []
         voo_series = [(d, c) for d, c, _v, _t in el.continuous_segment(voo_raw)[0]]
@@ -397,7 +498,8 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
 
             has_divs = bool(divs_all.get(code))
             dv = edv.dividend_metrics(clean_s, divs_all.get(code, []), m["last_close"], has_divs)
-            div_yield = dv.get("dividend_yield_pct") if has_divs else (dm["dividend_yield_pct"] if dm else None)
+            div_yield = dv.get("dividend_yield_pct") if has_divs else None
+            ret_1y_total = dv.get("ret_1y_total") if has_divs else None
             drag_pct = us_effective_drag_pct(mst["asset_class"], mst["total_expense_ratio_pct"], mst["tracking_error_pct"], div_yield)
 
             etf = {
@@ -408,7 +510,7 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
                 "ter": drag_pct,
                 "raw_ter": mst["total_expense_ratio_pct"],
                 "tracking_error": mst["tracking_error_pct"],
-                "spread_bps": dm["bid_ask_spread_bps"] if dm else None,
+                "spread_bps": None,
                 "weighted_pe": dm["weighted_pe"] if dm else None,
                 "weighted_yoy": dm["weighted_rev_yoy_pct"] if dm else None,
                 "top10": al["top10_concentration_pct"] if al else None,
@@ -442,10 +544,14 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
                 """UPDATE etf_daily_metrics SET
                        trade_date = ?, close_price = ?, change_pct = ?, volume_shares = ?, turnover_value = ?,
                        nav_price = NULL, premium_discount_pct = NULL,
-                       dividend_yield_pct = COALESCE(?, dividend_yield_pct),
-                       return_1y_total_pct = COALESCE(?, return_1y_total_pct),
+                       bid_price = NULL, ask_price = NULL, bid_ask_spread_bps = NULL,
+                       primary_net_flow_value = NULL,
+                       dividend_yield_pct = ?,
+                       return_1y_total_pct = ?,
+                       return_3y_ann_pct = NULL, return_5y_ann_pct = NULL, twd_adjusted_1y_return_pct = NULL,
                        return_price_only_1y_pct = ?, annualized_volatility_pct = ?, max_drawdown_pct = ?,
-                       beta_vs_market = ?, corr_us_stock = ?, metrics_source = 'live'
+                       beta_vs_market = ?, corr_us_stock = ?, weighted_roe_pct = NULL,
+                       missing_fields_note = ?, metrics_source = 'live'
                    WHERE etf_code = ?""",
                 (
                     m["last_date"],
@@ -453,16 +559,18 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
                     m["change_pct"],
                     m["volume_shares"],
                     m["turnover_twd"],
-                    dv.get("dividend_yield_pct"),
-                    dv.get("ret_1y_total"),
+                    div_yield,
+                    ret_1y_total,
                     m.get("ret_1y"),
                     m.get("vol_ann"),
                     m.get("mdd"),
                     beta,
                     corr_voo,
+                    US_NO_SOURCE_NOTE,
                     code,
                 ),
             )
+            cur.execute("UPDATE etf_master SET as_of_date = ? WHERE etf_code = ?", (m["last_date"], code))
             prev_type = cur.execute("SELECT eval_methodology_type FROM etf_dual_scores WHERE etf_code = ?", (code,)).fetchone()
             cur.execute(
                 """INSERT OR REPLACE INTO etf_dual_scores
@@ -514,7 +622,14 @@ def apply_live_us_etf(conn=None, today=None, fetch_enabled=True, fetcher=None):
             updated += 1
 
         conn.commit()
-        return {"applied": True, "etfs": updated, "fetched": fetched_count, "fetch_failures": fetch_failures, "sox": sox_info, "dxy": dxy_info}
+        return {
+            "applied": True,
+            "etfs": updated,
+            "fetched": fetched_count,
+            "fetch_failures": fetch_failures,
+            "status": status,
+            "errors": errors,
+        }
     finally:
         if own:
             conn.close()
@@ -559,7 +674,7 @@ def _upsert_etf_report(cur, rep):
 def apply_live_etf_reports(conn=None):
     """
     以資料庫中所有 score_source='live' 的台美股 ETF 即時行情與總經快照，
-    自動產生並寫入每週報告、每月報告與重大事件報告（取代 2026-11-21 舊手寫範本）。
+    自動產生並寫入每週報告、每月報告與重大事件報告（取代舊手寫範本）。
     """
     from db import get_connection
 
@@ -616,18 +731,18 @@ def apply_live_etf_reports(conn=None):
         week_tag = f"{iso_year}W{iso_week:02d}"
         month_tag = f"{dt_obj.year}{dt_obj.month:02d}"
 
-        macros = _latest_macro_map(cur, ("TW_TAIEX_INDEX", SOX_METRIC_CODE, DXY_METRIC_CODE, "US_10Y_YIELD"))
+        macros = _latest_macro_map(
+            cur,
+            ("TW_TAIEX_INDEX", USD_BROAD_METRIC_CODE, "US_10Y_YIELD", SOX_METRIC_CODE, DXY_METRIC_CODE),
+        )
         taiex_v = _num((macros.get("TW_TAIEX_INDEX") or {}).get("cleaned_value"))
-        sox_v = _num((macros.get("INTL_SOX_INDEX") or {}).get("cleaned_value"))
-        dxy_v = _num((macros.get("INTL_DXY") or {}).get("cleaned_value"))
+        usd_broad_v = _num((macros.get(USD_BROAD_METRIC_CODE) or {}).get("cleaned_value"))
         us10y_v = _num((macros.get("US_10Y_YIELD") or {}).get("cleaned_value"))
         macro_parts = []
         if taiex_v is not None:
             macro_parts.append(f"加權指數 {taiex_v:,.2f}")
-        if sox_v is not None:
-            macro_parts.append(f"費半 {sox_v:,.2f}")
-        if dxy_v is not None:
-            macro_parts.append(f"DXY {dxy_v:.2f}")
+        if usd_broad_v is not None:
+            macro_parts.append(f"廣義美元指數(FRED) {usd_broad_v:.2f}")
         if us10y_v is not None:
             macro_parts.append(f"美債10Y {us10y_v:.2f}%")
         macro_line = "｜".join(macro_parts) if macro_parts else "總經指標持續同步中"
@@ -635,7 +750,10 @@ def apply_live_etf_reports(conn=None):
         tw_rows = [r for r in rows if r["market"] == "TW"]
         us_rows = [r for r in rows if r["market"] == "US"]
         core_rows = [r for r in rows if not r["leveraged"]]
-        src_note = "TWSE/TPEx 官方 OpenAPI、Yahoo Finance/Stooq 公開日線與 FRED 總經數據；本報告由機械式規則自動產生"
+        src_note = (
+            "TWSE/TPEx 官方 OpenAPI、FRED 官方總經 API（含廣義美元指數 DTWEXBGS）"
+            "與 Twelve Data 正式授權 API（有設定金鑰時）；本報告由機械式規則自動產生"
+        )
 
         fmt_ta = lambda r: f"{r['ta']:.1f} 分"  # noqa: E731
         fmt_tb = lambda r: f"{r['tb']:.1f} 分"  # noqa: E731
@@ -657,8 +775,8 @@ def apply_live_etf_reports(conn=None):
             "q2_supporting_data": f"同期市場環境：{macro_line}。",
             "q3_affected_etfs": f"長天期模型 A 評分領先（不含槓桿）：{_fmt_etf_list(a_top, fmt_ta)}。",
             "q4_positive_impacts": f"短中期模型 B 環境分數最高：{_fmt_etf_list(b_top, fmt_tb)}。",
-            "q5_negative_impacts": "若美債 10Y 殖利率維持高檔或美元指數 DXY 走強，高波動科技型與槓桿型 ETF 需留意回撤耗損風險。",
-            "q6_next_watch": "1. 觀察美債 10Y 與 DXY 是否轉弱以減輕成長股估值壓力；2. 追蹤台美核心市值型 ETF 與費半指數趨勢同步性。",
+            "q5_negative_impacts": "若美債 10Y 殖利率維持高檔或美元走強，高波動科技型與槓桿型 ETF 需留意回撤耗損風險。",
+            "q6_next_watch": "1. 觀察美債 10Y 與 FRED 廣義美元指數是否轉弱以減輕成長股估值壓力；2. 追蹤台美核心市值型 ETF 趨勢同步性。",
             "q7_invalidation": "若台美核心 ETF 跌破中期均線且模型 B 分數全面轉弱，應回歸長天期分批與防禦配置紀律。",
             "primary_sources": src_note,
             "version_tag": f"live-ETF-W-{week_tag}",
@@ -683,9 +801,9 @@ def apply_live_etf_reports(conn=None):
             "q2_supporting_data": f"本月宏觀基準：{macro_line}。現金配息率最高（不含槓桿）：{_fmt_etf_list(y_top, fmt_yd)}。",
             "q3_affected_etfs": f"長天期配置核心（模型 A 最高）：{_fmt_etf_list(a_top, fmt_ta)}。",
             "q4_positive_impacts": "股票與債券具互補效果，配息現金流搭配核心市值型 ETF 可降低單一風格波動風險。",
-            "q5_negative_impacts": "美股股票／REITs ETF 已計入 30% 股息預扣稅年拖累，高殖利率標的仍須防範「賺配息、賠價差」。",
+            "q5_negative_impacts": "美股股票／REITs ETF 若有配息率已計入 30% 股息預扣稅年拖累，高殖利率標的仍須防範「賺配息、賠價差」。",
             "q6_next_watch": "1. 追蹤下月台股除權息與配息率變化；2. 檢視美債殖利率與總經循環對股債相關係數的影響。",
-            "q7_invalidation": "若股債出現同步急跌且美元指數大幅飆升，代表流動性緊縮情境升溫，需提高現金防禦比重。",
+            "q7_invalidation": "若股債出現同步急跌且美元大幅走強，代表流動性緊縮情境升溫，需提高現金防禦比重。",
             "primary_sources": src_note,
             "version_tag": f"live-ETF-M-{month_tag}",
         }
@@ -710,7 +828,7 @@ def apply_live_etf_reports(conn=None):
             "q3_affected_etfs": ev_q3,
             "q4_positive_impacts": "單日急跌但基本面與長期評分（模型 A）未變之核心寬基 ETF，提供長天期分批檢視時點。",
             "q5_negative_impacts": "槓桿型 ETF 在高波動日易出現明顯追蹤偏離與每日重設損耗，不宜作為長天期核心持有部位。",
-            "q6_next_watch": "觀察隔日費半、美債 10Y 殖利率及外資期現貨籌碼是否延續同方向變動。",
+            "q6_next_watch": "觀察隔日美債 10Y 殖利率、廣義美元指數及外資期現貨籌碼是否延續同方向變動。",
             "q7_invalidation": "若波動迅速收斂且核心指數重返短期均線之上，該單日事件視為常態技術性換手。",
             "primary_sources": src_note,
             "version_tag": f"live-ETF-E-{latest_date.replace('-', '')}",

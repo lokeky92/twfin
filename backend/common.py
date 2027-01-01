@@ -60,7 +60,7 @@ def fmt_signed(val, nd=1, unit=""):
 # HTTP 擷取：每個主機的最小請求間隔 + 指數退避重試
 # ---------------------------------------------------------------------------
 _SSL_CTX = ssl.create_default_context()
-_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TWFin-Research-Engine/1.0"
+_USER_AGENT = "twfin-research-bot/1.0"
 
 # 證交所 www.twse.com.tw 的 RWD JSON 端點官方建議每 3 秒最多 1 次，過快會被暫時封鎖 IP
 HOST_MIN_INTERVAL_SEC = {
