@@ -185,38 +185,29 @@ export function decodeBase64Bytes(b64Str) {
 }
 
 async function getDecompressedBytes(b64Str) {
-  let pending = _gunzipBytesCache.get(b64Str);
-  if (!pending) {
-    const gzBytes = decodeBase64Bytes(b64Str);
-    pending = (async () => {
-      const stream = new Response(gzBytes).body.pipeThrough(new DecompressionStream("gzip"));
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    })();
-    _gunzipBytesCache.set(b64Str, pending);
-    pending.catch(() => _gunzipBytesCache.delete(b64Str));
-  }
-  return pending;
+  const cached = _gunzipBytesCache.get(b64Str);
+  if (cached) return cached;
+  const gzBytes = decodeBase64Bytes(b64Str);
+  const stream = new Response(gzBytes).body.pipeThrough(new DecompressionStream("gzip"));
+  const plainBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  _gunzipBytesCache.set(b64Str, plainBytes);
+  return plainBytes;
 }
 
-async function decodeGzipResponse(b64Str, contentType, extraHeaders = {}, request = null) {
-  const acceptEnc = request ? (request.headers.get("Accept-Encoding") || "") : "";
-  const headers = {
-    ...SECURITY_HEADERS,
-    "Content-Type": contentType,
-    Vary: "Accept-Encoding",
-    ...extraHeaders,
-  };
-  if (/\bgzip\b/i.test(acceptEnc)) {
-    const gzBytes = decodeBase64Bytes(b64Str);
-    headers["Content-Encoding"] = "gzip";
-    return new Response(gzBytes, { status: 200, headers });
-  }
+async function decodeGzipResponse(b64Str, contentType, extraHeaders = {}) {
   const plainBytes = await getDecompressedBytes(b64Str);
-  return new Response(plainBytes, { status: 200, headers });
+  return new Response(plainBytes, {
+    status: 200,
+    headers: {
+      ...SECURITY_HEADERS,
+      "Content-Type": contentType,
+      ...extraHeaders,
+    },
+  });
 }
 
-function decodeHtmlResponse(request = null) {
-  return decodeGzipResponse(HTML_GZ_B64, "text/html; charset=utf-8", {}, request);
+function decodeHtmlResponse() {
+  return decodeGzipResponse(HTML_GZ_B64, "text/html; charset=utf-8");
 }
 
 // ---------------------------------------------------------------------------
@@ -502,8 +493,7 @@ export default {
         {
           ...(!isUnset(DATA_ETAG) ? { ETag: DATA_ETAG } : {}),
           "Cache-Control": "private, no-cache",
-        },
-        request
+        }
       );
     }
 
@@ -582,7 +572,7 @@ export default {
       );
     }
 
-    return decodeHtmlResponse(request);
+    return decodeHtmlResponse();
   },
 };
 '''

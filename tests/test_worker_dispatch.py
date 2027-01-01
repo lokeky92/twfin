@@ -426,8 +426,8 @@ console.log(JSON.stringify({
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_gzip_passthrough_and_decode_cache_avoids_repeated_work(self):
-        """Worker 必須快取 base64 解碼與解壓結果，且客戶端支援 gzip 時直接回傳 pre-compressed bytes。"""
+    def test_decode_cache_avoids_repeated_work_and_avoids_double_gzip(self):
+        """Worker 必須快取解碼與解壓後的 plain bytes，不可未設 encodeBody: manual 就手動回傳 Content-Encoding: gzip。"""
         from pathlib import Path
         spec = importlib.util.spec_from_file_location("build_worker_cache", os.path.join(ROOT, "cloudflare", "build_worker.py"))
         bw = importlib.util.module_from_spec(spec)
@@ -444,12 +444,17 @@ console.log(JSON.stringify({
             bw.DOCS_MANIFEST.write_text('{"name":"TWFin"}', encoding="utf-8")
             bw.DOCS_ICON.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
 
+            worker_src = bw.render_worker_source()
+            # 防止未來回歸：若設定 Content-Encoding 卻未搭配 encodeBody，Cloudflare Workers 會二次壓縮導致 ERR_CONTENT_DECODING_FAILED
+            if "Content-Encoding" in worker_src:
+                self.assertIn("encodeBody", worker_src)
+            self.assertNotIn('headers["Content-Encoding"] = "gzip"', worker_src)
+
             worker = tmp / "worker.mjs"
-            worker.write_text(bw.render_worker_source(), encoding="utf-8")
+            worker.write_text(worker_src, encoding="utf-8")
             driver = tmp / "driver_cache.mjs"
             driver.write_text(r"""
 import { timingSafeEqual } from 'node:crypto';
-import { gunzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 if (!globalThis.crypto.subtle.timingSafeEqual) {
   globalThis.crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
@@ -487,33 +492,25 @@ const loginRes = await mod.default.fetch(new Request('https://example.com/__auth
 }), env);
 const cookiePair = (loginRes.headers.get('Set-Cookie') || '').split(';')[0];
 
-// 支援 gzip：直接回傳 pre-compressed bytes，不觸發 DecompressionStream，重複請求不重跑 atob
+// 帶與不帶 Accept-Encoding: gzip, br 都應安全回傳 plain bytes（不設 Content-Encoding），避免 Cloudflare 邊緣二次壓縮
 const gzHtml1 = await mod.default.fetch(new Request('https://example.com/', {
   headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip, br' },
 }), env);
 const gzHtml2 = await mod.default.fetch(new Request('https://example.com/', {
-  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip, br' },
 }), env);
-const gzHtmlBytes1 = Buffer.from(await gzHtml1.arrayBuffer());
-const gzHtmlBytes2 = Buffer.from(await gzHtml2.arrayBuffer());
-const htmlFromGz = gunzipSync(gzHtmlBytes1).toString('utf-8');
-
-const gzData1 = await mod.default.fetch(new Request('https://example.com/data.json', {
-  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
-}), env);
-const gzData2 = await mod.default.fetch(new Request('https://example.com/data.json', {
-  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
-}), env);
-const dataFromGz = JSON.parse(gunzipSync(Buffer.from(await gzData1.arrayBuffer())).toString('utf-8'));
-const atobAfterGz = atobCalls;
-const gunzipAfterGz = gunzipCalls;
-
-// 不支援 gzip：首次解壓後快取，重複請求不再跑 atob 與 DecompressionStream
 const plainHtml1 = await mod.default.fetch(new Request('https://example.com/', {
   headers: { Cookie: cookiePair },
 }), env);
 const plainHtml2 = await mod.default.fetch(new Request('https://example.com/', {
   headers: { Cookie: cookiePair },
+}), env);
+
+const gzData1 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip, br' },
+}), env);
+const gzData2 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip, br' },
 }), env);
 const plainData1 = await mod.default.fetch(new Request('https://example.com/data.json', {
   headers: { Cookie: cookiePair },
@@ -522,43 +519,47 @@ const plainData2 = await mod.default.fetch(new Request('https://example.com/data
   headers: { Cookie: cookiePair },
 }), env);
 
+const htmlText1 = await gzHtml1.text();
+const htmlText2 = await gzHtml2.text();
+const htmlText3 = await plainHtml1.text();
+const htmlText4 = await plainHtml2.text();
+const dataObj1 = await gzData1.json();
+const dataObj2 = await gzData2.json();
+const dataObj3 = await plainData1.json();
+const dataObj4 = await plainData2.json();
+
 console.log(JSON.stringify({
   afterPwaAtob,
-  atobAfterGz,
-  gunzipAfterGz,
   atobFinal: atobCalls,
   gunzipFinal: gunzipCalls,
   gzHtmlEnc: gzHtml1.headers.get('Content-Encoding'),
-  gzHtmlVary: gzHtml1.headers.get('Vary'),
-  gzHtmlSame: gzHtmlBytes1.equals(gzHtmlBytes2),
-  htmlFromGzMatches: htmlFromGz.includes('twfin-snapshot-slot'),
-  gzDataEnc: gzData2.headers.get('Content-Encoding'),
-  dataFromGzCached: dataFromGz.cached,
-  plainHtml1Enc: plainHtml1.headers.get('Content-Encoding'),
-  plainHtmlSame: (await plainHtml1.text()) === (await plainHtml2.text()),
-  plainDataSame: JSON.stringify(await plainData1.json()) === JSON.stringify(await plainData2.json()),
+  gzHtml2Enc: gzHtml2.headers.get('Content-Encoding'),
+  plainHtmlEnc: plainHtml1.headers.get('Content-Encoding'),
+  gzDataEnc: gzData1.headers.get('Content-Encoding'),
+  plainDataEnc: plainData1.headers.get('Content-Encoding'),
+  htmlHasSlot: htmlText1.includes('twfin-snapshot-slot'),
+  htmlAllSame: htmlText1 === htmlText2 && htmlText2 === htmlText3 && htmlText3 === htmlText4,
+  dataCached: dataObj1.cached === true,
+  dataAllSame: JSON.stringify(dataObj1) === JSON.stringify(dataObj2) && JSON.stringify(dataObj2) === JSON.stringify(dataObj3) && JSON.stringify(dataObj3) === JSON.stringify(dataObj4),
 }));
 """, encoding="utf-8")
             r = subprocess.run(["node", str(driver), str(worker)], capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = json.loads(r.stdout.strip().splitlines()[-1])
             self.assertEqual(out["afterPwaAtob"], 2)          # manifest + icon 各解碼 1 次
-            self.assertEqual(out["atobAfterGz"], 4)           # 加上 html + data 各 1 次
-            self.assertEqual(out["gunzipAfterGz"], 0)         # gzip passthrough 零解壓
-            self.assertEqual(out["atobFinal"], 4)             # 後續未壓縮請求也不重跑 atob
+            self.assertEqual(out["atobFinal"], 4)             # manifest + icon + html + data 各僅解碼 1 次
             self.assertEqual(out["gunzipFinal"], 2)           # html + data 各僅解壓 1 次並快取
-            self.assertEqual(out["gzHtmlEnc"], "gzip")
-            self.assertEqual(out["gzHtmlVary"], "Accept-Encoding")
-            self.assertTrue(out["gzHtmlSame"])
-            self.assertTrue(out["htmlFromGzMatches"])
-            self.assertEqual(out["gzDataEnc"], "gzip")
-            self.assertTrue(out["dataFromGzCached"])
-            self.assertIsNone(out["plainHtml1Enc"])
-            self.assertTrue(out["plainHtmlSame"])
-            self.assertTrue(out["plainDataSame"])
+            self.assertIsNone(out["gzHtmlEnc"])               # 交由 Cloudflare Edge 自動協商壓縮，不雙重 gzip
+            self.assertIsNone(out["gzHtml2Enc"])
+            self.assertIsNone(out["plainHtmlEnc"])
+            self.assertIsNone(out["gzDataEnc"])
+            self.assertIsNone(out["plainDataEnc"])
+            self.assertTrue(out["htmlHasSlot"])
+            self.assertTrue(out["htmlAllSame"])
+            self.assertTrue(out["dataCached"])
+            self.assertTrue(out["dataAllSame"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
 
 if __name__ == "__main__":
     unittest.main()
