@@ -37,6 +37,19 @@ def _to_int(val):
 def build_and_compute_etf_center(shared_insti_map=None):
     init_database()
     conn = get_connection()
+    try:
+        etf_count = _build_and_compute_etf_center_with_conn(conn, shared_insti_map=shared_insti_map)
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print(f"ETF Decision Center successfully built: {etf_count} TW & US ETFs synced and scored.")
+
+
+def _build_and_compute_etf_center_with_conn(conn, shared_insti_map=None):
     cur = conn.cursor()
     run_ts = now_iso()
 
@@ -252,7 +265,7 @@ def build_and_compute_etf_center(shared_insti_map=None):
     ]
 
     cur.executemany("""
-        INSERT OR REPLACE INTO etf_master
+        INSERT OR IGNORE INTO etf_master
         (etf_code, etf_name, listing_market, exchange_name, issuer, tracking_index,
          inception_date, aum_value, aum_unit, aum_change_1m_pct, currency,
          management_style, asset_class, target_region, sub_category, investment_style,
@@ -432,12 +445,16 @@ def build_and_compute_etf_center(shared_insti_map=None):
         ("SOXL", "2330", "台積電 TSMC ADR (300%槓桿曝險)", 12.5, "IND_SEMI_FOUNDRY", "TW")
     ]
 
-    cur.execute("DELETE FROM etf_holdings")
-    cur.executemany("""
-        INSERT INTO etf_holdings
-        (etf_code, constituent_code, constituent_name, weight_pct, mapped_industry_id, country_code, as_of_date, source_note)
-        VALUES (?, ?, ?, ?, ?, ?, '2026-11-20', '投信/發行商公開月報與MOPS穿透對齊')
-    """, holdings_data)
+    existing_holdings_codes = {
+        r[0] for r in cur.execute("SELECT DISTINCT etf_code FROM etf_holdings")
+    }
+    missing_holdings = [h for h in holdings_data if h[0] not in existing_holdings_codes]
+    if missing_holdings:
+        cur.executemany("""
+            INSERT INTO etf_holdings
+            (etf_code, constituent_code, constituent_name, weight_pct, mapped_industry_id, country_code, as_of_date, source_note)
+            VALUES (?, ?, ?, ?, ?, ?, '2026-11-20', '投信/發行商公開月報與MOPS穿透對齊')
+        """, missing_holdings)
 
     alloc_summaries = [
         ("0050", 78.0, 56.8, "2330 台積電 (56.8%)", '{"半導體":62.2,"AI伺服器與電子":18.4,"金融":11.8,"傳產與其他":7.6}', '{"台灣":100.0}', "前十大持股涵蓋78.0%權重，100%對齊MOPS 1,989家真實月營收與估值"),
@@ -470,7 +487,7 @@ def build_and_compute_etf_center(shared_insti_map=None):
         ("SOXL", 100.0, 24.0, "半導體指數300%總報酬交換契約(Swap)", '{"半導體3倍槓桿衍生品":300.0}', '{"美國":80.0,"台灣與歐洲":20.0}', "300%衍生性槓桿部位")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO etf_allocation_summary
+        INSERT OR IGNORE INTO etf_allocation_summary
         (etf_code, top10_concentration_pct, max_single_weight_pct, max_single_holding_name,
          sector_weights_json, country_weights_json, holdings_coverage_note)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -494,7 +511,7 @@ def build_and_compute_etf_center(shared_insti_map=None):
          "【配息品質拆解】美國ETF嚴格僅發放成分股實際配發之現金股利(100%純股利，過去10年股利年複合成長率逾10%)；惟台灣投資人須扣除30%美國預扣稅，稅後實拿殖利率約2.48%。", "https://www.schwabassetmanagement.com/")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO etf_dividend_breakdown
+        INSERT OR IGNORE INTO etf_dividend_breakdown
         (etf_code, latest_ex_div_period, annualized_div_yield_pct, dividend_income_ratio_pct,
          capital_gains_ratio_pct, equalization_reserve_ratio_pct, fill_dividend_status,
          cashflow_sustainability_grade, analysis_note, source_url)
@@ -586,43 +603,89 @@ def build_and_compute_etf_center(shared_insti_map=None):
     daily_rows = []
     for ecode, p in daily_Presets.items():
         live_q = twse_etf_quotes.get(ecode, {})
+        has_live_ins = ecode in insti_etf_map
         live_ins = insti_etf_map.get(ecode, {})
-        close_p = live_q.get("close") if live_q.get("close") else p[0]
-        chg_pct = live_q.get("chg_pct") if (live_q.get("close") and live_q.get("chg_pct") is not None) else p[1]
-        vol = live_q.get("vol") if live_q.get("vol") else p[4]
-        turn = live_q.get("turnover") if live_q.get("turnover") else p[5]
-        bid_p = live_q.get("bid") if live_q.get("bid") else p[6]
-        ask_p = live_q.get("ask") if live_q.get("ask") else p[7]
-        spread_bps = live_q.get("spread_bps") if live_q.get("spread_bps") is not None else p[8]
-        nav_p = round(close_p / (1.0 + (p[3] / 100.0)), 2) if (close_p and p[3] is not None) else p[2]
         reg_accts = etf_rank_map.get(ecode)
 
         # 由 1,989 家真實個股穿透計算加權 P/E、P/B、營收 YoY
         calc_pe, calc_pb, calc_yoy = compute_penetrated_fundamentals(ecode, p[10], p[11], p[12])
 
-        daily_rows.append((
-            ecode, "2026-11-20", close_p, chg_pct, nav_p, p[3],
-            vol, turn, bid_p, ask_p, spread_bps, p[9],
-            live_ins.get("f", 0), live_ins.get("i", 0), live_ins.get("d", 0), reg_accts,
-            calc_pe, calc_pb, calc_yoy, p[13], p[14],
-            p[15], p[16], p[17], p[18], p[19],
-            p[20], p[21], p[22], p[23], p[24],
-            p[25], p[26], p[27], p[28], p[29], p[30],
-            p[31], NOW_STR
-        ))
+        # 僅在該 ETF 尚未有任何行情列時寫入種子基準列；若已有列（含即時資料列），
+        # 只原地更新本次即時取得的穿透基本面、法人籌碼、定期定額與委買賣價差，絕不硬插 2026-11-20 造成重複或回滾。
+        existing_dm = cur.execute(
+            """SELECT rowid, metrics_source FROM etf_daily_metrics
+               WHERE etf_code = ?
+               ORDER BY CASE WHEN metrics_source = 'live' THEN 0 ELSE 1 END,
+                        trade_date DESC, rowid DESC
+               LIMIT 1""",
+            (ecode,),
+        ).fetchone()
+        if existing_dm is None:
+            close_p = live_q.get("close") if live_q.get("close") else p[0]
+            chg_pct = live_q.get("chg_pct") if (live_q.get("close") and live_q.get("chg_pct") is not None) else p[1]
+            vol = live_q.get("vol") if live_q.get("vol") else p[4]
+            turn = live_q.get("turnover") if live_q.get("turnover") else p[5]
+            bid_p = live_q.get("bid") if live_q.get("bid") else p[6]
+            ask_p = live_q.get("ask") if live_q.get("ask") else p[7]
+            spread_bps = live_q.get("spread_bps") if live_q.get("spread_bps") is not None else p[8]
+            nav_p = round(close_p / (1.0 + (p[3] / 100.0)), 2) if (close_p and p[3] is not None) else p[2]
+            daily_rows.append((
+                ecode, "2026-11-20", close_p, chg_pct, nav_p, p[3],
+                vol, turn, bid_p, ask_p, spread_bps, p[9],
+                live_ins.get("f", 0), live_ins.get("i", 0), live_ins.get("d", 0), reg_accts,
+                calc_pe, calc_pb, calc_yoy, p[13], p[14],
+                p[15], p[16], p[17], p[18], p[19],
+                p[20], p[21], p[22], p[23], p[24],
+                p[25], p[26], p[27], p[28], p[29], p[30],
+                p[31], NOW_STR
+            ))
+        else:
+            updates = [
+                ("weighted_pe", calc_pe),
+                ("weighted_pb", calc_pb),
+                ("weighted_rev_yoy_pct", calc_yoy),
+            ]
+            if has_live_ins:
+                updates.extend([
+                    ("foreign_net_shares", live_ins.get("f", 0)),
+                    ("itc_net_shares", live_ins.get("i", 0)),
+                    ("dealer_net_shares", live_ins.get("d", 0)),
+                ])
+            if reg_accts is not None:
+                updates.append(("regular_saving_accounts", reg_accts))
+            if live_q.get("bid") is not None:
+                updates.append(("bid_price", live_q["bid"]))
+            if live_q.get("ask") is not None:
+                updates.append(("ask_price", live_q["ask"]))
+            if live_q.get("spread_bps") is not None:
+                updates.append(("bid_ask_spread_bps", live_q["spread_bps"]))
+            if existing_dm["metrics_source"] != "live" and live_q.get("close"):
+                updates.extend([
+                    ("close_price", live_q["close"]),
+                    ("change_pct", live_q.get("chg_pct")),
+                    ("volume_shares", live_q.get("vol")),
+                    ("turnover_value", live_q.get("turnover")),
+                    ("fetched_at", run_ts),
+                ])
+            set_clause = ", ".join(f"{col} = ?" for col, _ in updates)
+            cur.execute(
+                f"UPDATE etf_daily_metrics SET {set_clause} WHERE rowid = ?",
+                [val for _, val in updates] + [existing_dm["rowid"]],
+            )
 
-    cur.executemany("""
-        INSERT OR REPLACE INTO etf_daily_metrics
-        (etf_code, trade_date, close_price, change_pct, nav_price, premium_discount_pct,
-         volume_shares, turnover_value, bid_price, ask_price, bid_ask_spread_bps, primary_net_flow_value,
-         foreign_net_shares, itc_net_shares, dealer_net_shares, regular_saving_accounts,
-         weighted_pe, weighted_pb, weighted_rev_yoy_pct, weighted_roe_pct, dividend_yield_pct,
-         bond_ytm_pct, bond_duration_years, bond_avg_credit_rating, bond_credit_spread_bps, roll_yield_cost_note,
-         return_1y_total_pct, return_3y_ann_pct, return_5y_ann_pct, return_price_only_1y_pct, twd_adjusted_1y_return_pct,
-         annualized_volatility_pct, max_drawdown_pct, beta_vs_market, corr_tw_stock, corr_us_stock, corr_us_bond,
-         missing_fields_note, fetched_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, daily_rows)
+    if daily_rows:
+        cur.executemany("""
+            INSERT OR IGNORE INTO etf_daily_metrics
+            (etf_code, trade_date, close_price, change_pct, nav_price, premium_discount_pct,
+             volume_shares, turnover_value, bid_price, ask_price, bid_ask_spread_bps, primary_net_flow_value,
+             foreign_net_shares, itc_net_shares, dealer_net_shares, regular_saving_accounts,
+             weighted_pe, weighted_pb, weighted_rev_yoy_pct, weighted_roe_pct, dividend_yield_pct,
+             bond_ytm_pct, bond_duration_years, bond_avg_credit_rating, bond_credit_spread_bps, roll_yield_cost_note,
+             return_1y_total_pct, return_3y_ann_pct, return_5y_ann_pct, return_price_only_1y_pct, twd_adjusted_1y_return_pct,
+             annualized_volatility_pct, max_drawdown_pct, beta_vs_market, corr_tw_stock, corr_us_stock, corr_us_bond,
+             missing_fields_note, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, daily_rows)
 
     # =========================================================================
     # 6. 階段三：雙軌獨立評分引擎 (etf_dual_scores)
@@ -987,7 +1050,7 @@ def build_and_compute_etf_center(shared_insti_map=None):
         ))
 
     cur.executemany("""
-        INSERT OR REPLACE INTO etf_dual_scores
+        INSERT OR IGNORE INTO etf_dual_scores
         (etf_code, as_of_date, model_version, eval_methodology_type,
          score_a_underlying_quality, score_a_diversification_role, score_a_long_valuation_rr,
          score_a_cost_liquidity_track, score_a_complementarity, total_score_a_long_term, conclusion_a_long_term,
@@ -1036,7 +1099,7 @@ def build_and_compute_etf_center(shared_insti_map=None):
          NOW_STR)
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO etf_backtest_runs
+        INSERT OR IGNORE INTO etf_backtest_runs
         (bt_id, model_track, test_period, sample_description, cost_and_tax_assumptions,
          biases_guarded, key_metrics_json, regime_performance_notes, failure_cases_and_limits, executed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1094,14 +1157,19 @@ def build_and_compute_etf_center(shared_insti_map=None):
          "若四大CSP巨頭因美國海外資料中心稅收政策而正式宣布下修2027年AI資本支出預算超過15%，則此次回檔將由『估值修正』轉為『基本面反轉』，屆時模型A長期評分亦須下調。",
          "臺灣證券交易所、NASDAQ/PHLX、經濟部統計處、MOPS公開資訊觀測站", "v2026.11.21-EVENT-01")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO etf_research_reports
-        (etf_report_id, report_type, report_title, as_of_date,
-         q1_what_happened, q2_supporting_data, q3_affected_etfs,
-         q4_positive_impacts, q5_negative_impacts, q6_next_watch,
-         q7_invalidation, primary_sources, version_tag)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, etf_reports)
+    existing_live_report_types = {
+        r[0] for r in cur.execute("SELECT DISTINCT report_type FROM etf_research_reports WHERE text_source = 'live'")
+    }
+    missing_etf_reports = [r for r in etf_reports if r[1] not in existing_live_report_types]
+    if missing_etf_reports:
+        cur.executemany("""
+            INSERT OR IGNORE INTO etf_research_reports
+            (etf_report_id, report_type, report_title, as_of_date,
+             q1_what_happened, q2_supporting_data, q3_affected_etfs,
+             q4_positive_impacts, q5_negative_impacts, q6_next_watch,
+             q7_invalidation, primary_sources, version_tag)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, missing_etf_reports)
 
     # 記錄審計日誌
     cur.execute("""
@@ -1109,13 +1177,10 @@ def build_and_compute_etf_center(shared_insti_map=None):
         (run_timestamp, task_name, source_id, status, records_affected, message)
         VALUES (?, ?, ?, ?, ?, ?)
     """, (
-        NOW_STR, "ETF_DECISION_CENTER_SYNC", "SRC_TWSE", "SUCCESS", len(etf_masters),
+        run_ts, "ETF_DECISION_CENTER_SYNC", "SRC_TWSE", "SUCCESS", len(etf_masters),
         f"已完成台美 {len(etf_masters)} 檔核心ETF主檔、TWSE 0099P/ETFRank/T86即時行情串接、MOPS 1,989家底層成分股穿透估值、雙軌獨立評分(模型A長期+模型B短中期)、雙軌回測與4份7問研究報告入庫"
     ))
-
-    conn.commit()
-    conn.close()
-    print(f"ETF Decision Center successfully built: {len(etf_masters)} TW & US ETFs synced and scored.")
+    return len(etf_masters)
 
 if __name__ == "__main__":
     build_and_compute_etf_center()

@@ -18,6 +18,19 @@ NOW_STR = "2026-11-22T01:12:00+08:00"
 def populate_phase2_to_phase6():
     init_database()
     conn = get_connection()
+    try:
+        _populate_phase2_to_phase6_with_conn(conn)
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print("Phase 2 to Phase 6 data, backtest results, institutional flows, DQ checks, and reports successfully populated.")
+
+
+def _populate_phase2_to_phase6_with_conn(conn):
     cur = conn.cursor()
 
     # =========================================================================
@@ -72,7 +85,7 @@ def populate_phase2_to_phase6():
          "Q4雖逢10月外銷訂單(1,238.2億美元,+78.3%)與上市櫃營收(6.86兆,+47.84%)雙創歷史新高，但受美債殖利率近5%與費半修正影響，資金高度集中於一線低PEG權值龍頭與金控防禦部位")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO institutional_flows
+        INSERT OR IGNORE INTO institutional_flows
         (period_type, period_label, release_date, market_scope,
          foreign_net_billion, itc_net_billion, dealer_prop_billion, dealer_hedge_billion,
          total_3insti_billion, foreign_futures_oi_contracts, margin_balance_billion,
@@ -107,7 +120,7 @@ def populate_phase2_to_phase6():
          "通過無未來資料洩漏 (No Look-Ahead Bias) 稽核")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO data_quality_checks
+        INSERT OR IGNORE INTO data_quality_checks
         (check_id, check_timestamp, target_table_or_metric, check_type, status,
          expected_sla_or_bound, observed_value, action_taken)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -118,7 +131,7 @@ def populate_phase2_to_phase6():
     # 嚴格採用時間序列滾動樣本外切分 (2025-01 ~ 2026-11)，處理發布延遲與存活者偏差，並與3個簡單基準比較
     # =========================================================================
     cur.execute("""
-        INSERT OR REPLACE INTO backtest_runs
+        INSERT OR IGNORE INTO backtest_runs
         (run_id, run_timestamp, model_version, backtest_window, split_method,
          lookahead_guard, survivorship_guard, cost_assumption_bps, sample_count,
          hit_rate_pct, false_positive_pct, false_negative_pct, avg_lead_time_days,
@@ -184,7 +197,7 @@ def populate_phase2_to_phase6():
          "於11月科技股遭遇費半崩跌劇烈震盪前22天，提前提示大型金控之利差擴張與避險資金流入價值")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO backtest_signal_events
+        INSERT OR IGNORE INTO backtest_signal_events
         (event_id, run_id, signal_date, industry_id, alert_level, trigger_metrics_pit,
          forward_3m_rel_return_pct, forward_6m_rel_return_pct, lead_time_days,
          outcome_classification, review_notes)
@@ -251,27 +264,32 @@ def populate_phase2_to_phase6():
          "1. 四大CSP每季財報之資本支出(CapEx)與AI雲端營收成長率比值；2. 台灣M1B與M2年增率是否出現深度死亡交叉(差距擴大至-1.5pp以下)；3. 台灣半導體設備進口年增率與晶圓代工資本支出指引。",
          "v2026.Q4-Q1 (對照基準 v2026.Q3-Q1)")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO research_reports
-        (report_id, frequency, report_title, as_of_cutoff_date, published_at,
-         update_status, primary_sources, executive_summary, key_findings_json,
-         assumptions_and_limits, counter_evidence, tracking_indicators, version_tag)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, reports)
+    existing_live_freq = {
+        r[0] for r in cur.execute("SELECT DISTINCT frequency FROM research_reports WHERE text_source = 'live'")
+    }
+    missing_reports = [r for r in reports if r[1] not in existing_live_freq]
+    if missing_reports:
+        cur.executemany("""
+            INSERT OR IGNORE INTO research_reports
+            (report_id, frequency, report_title, as_of_cutoff_date, published_at,
+             update_status, primary_sources, executive_summary, key_findings_json,
+             assumptions_and_limits, counter_evidence, tracking_indicators, version_tag)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, missing_reports)
 
-    # 寫入階段二~六建置完成審計日誌
-    cur.execute("""
-        INSERT INTO ingestion_audit_logs
-        (run_timestamp, task_name, source_id, status, records_affected, message)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (
-        NOW_STR, "FULL_SYSTEM_P2_TO_P6_DEPLOY", "SRC_TWSE", "SUCCESS", 31,
-        "已完成階段二(資料品質SLA與Z-Score檢查7項)、階段三(三大法人日/週/月/季籌碼追蹤13筆)、階段五(2025~2026樣本外回測91樣本與8大歷史驗證事件)、階段六(每日/每週/每月/每季固定研究報告4份)全量入庫"
-    ))
-
-    conn.commit()
-    conn.close()
-    print("Phase 2 to Phase 6 data, backtest results, institutional flows, DQ checks, and reports successfully populated.")
+    # 寫入階段二~六建置完成審計日誌 (僅初次寫入一次)
+    if cur.execute(
+        "SELECT 1 FROM ingestion_audit_logs WHERE task_name = 'FULL_SYSTEM_P2_TO_P6_DEPLOY' AND run_timestamp = ? LIMIT 1",
+        (NOW_STR,),
+    ).fetchone() is None:
+        cur.execute("""
+            INSERT INTO ingestion_audit_logs
+            (run_timestamp, task_name, source_id, status, records_affected, message)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            NOW_STR, "FULL_SYSTEM_P2_TO_P6_DEPLOY", "SRC_TWSE", "SUCCESS", 31,
+            "已完成階段二(資料品質SLA與Z-Score檢查7項)、階段三(三大法人日/週/月/季籌碼追蹤13筆)、階段五(2025~2026樣本外回測91樣本與8大歷史驗證事件)、階段六(每日/每週/每月/每季固定研究報告4份)全量入庫"
+        ))
 
 if __name__ == "__main__":
     seed_and_compute_all()

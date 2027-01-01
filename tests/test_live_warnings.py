@@ -214,9 +214,9 @@ class TestDatabaseIntegration(unittest.TestCase):
         ids = self._load(conn)
         ls.apply_live_scoring(conn)
         conn.close()
-        seed_and_compute_all()                        # 下一次排程：手寫預警又被重灌
+        seed_and_compute_all()                        # 下一次排程：不應重灌手寫種子預警覆蓋或造成重複
         conn = db.get_connection()
-        self.assertGreater(conn.execute("SELECT COUNT(*) FROM trend_early_warnings WHERE text_source = 'seed'").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM trend_early_warnings WHERE text_source = 'seed'").fetchone()[0], 0)
         ls.apply_live_scoring(conn)
         per = conn.execute("SELECT industry_id, COUNT(*) c FROM trend_early_warnings GROUP BY industry_id").fetchall()
         conn.close()

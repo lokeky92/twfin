@@ -28,7 +28,11 @@ from live_timeline import build_timeline_history
 from scenario_monitor import compute_scenario_monitor
 from strategy_sim import compute_strategy_sim
 from live_pulse import compute_home_pulse
-from live_scoring import compute_industry_metrics, flow_matrix, load_inputs as load_scoring_inputs
+from live_scoring import apply_live_scoring, compute_industry_metrics, flow_matrix, load_inputs as load_scoring_inputs
+from live_watchlist import apply_live_watchlist
+from live_reports import apply_live_reports
+from etf_live import apply_live_etf
+from us_etf_live import apply_live_etf_reports, apply_live_us_etf
 from live_views import (
     build_live_dq_checks,
     institutional_view,
@@ -86,6 +90,7 @@ STARTED_AT = time.time()
 BUNDLE_PATH = os.path.join(os.path.dirname(FRONTEND_DIR), "docs", "index.html")
 DATA_JSON_PATH = os.path.join(os.path.dirname(FRONTEND_DIR), "docs", "data.json")
 _bundle_cache = {"key": None, "body": None}
+_bundle_lock = threading.Lock()
 GZIP_MIN_BYTES = 1024
 
 # 每個模型版本都會複製一份產業分數；只保留最近 N 個版本的分數列以免資料表無限成長
@@ -124,14 +129,23 @@ class AuthError(Exception):
 
 _payload_cache = {"key": None, "data": None}
 _payload_lock = threading.Lock()
+_payload_build_lock = threading.Lock()
+_portfolio_lock = threading.Lock()
 
 
 def _db_signature():
-    try:
-        st = os.stat(DB_PATH)
-        return (st.st_mtime_ns, st.st_size)
-    except OSError:
+    def _stat_file(path):
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    main_sig = _stat_file(DB_PATH)
+    if main_sig is None:
         return None
+    # WAL 模式下新寫入會先落入 -wal 檔，簽章必須同時納入主檔與 -wal 以免快取過期未失效
+    return (main_sig, _stat_file(DB_PATH + "-wal"))
 
 
 def invalidate_dashboard_cache():
@@ -144,16 +158,29 @@ def get_dashboard_payload(use_cache=True):
     """
     回傳儀表板完整資料。資料庫部分依 SQLite 檔案的 (mtime, size) 快取，
     只有資料庫實際變動 (排程擷取、權重調整…) 時才重新查詢；多 Agent 狀態每次即時讀取。
+    冷啟動或快取失效時以單飛鎖避免並發重複查詢資料庫。
     """
     key = _db_signature()
-    with _payload_lock:
-        hit = use_cache and key is not None and _payload_cache["key"] == key
-        cached = _payload_cache["data"] if hit else None
-    if cached is None:
-        cached = _build_dashboard_base()
+    cached = None
+    if use_cache and key is not None:
         with _payload_lock:
-            _payload_cache["key"] = key
-            _payload_cache["data"] = cached
+            if _payload_cache["key"] == key and _payload_cache["data"] is not None:
+                cached = _payload_cache["data"]
+    if cached is None:
+        with _payload_build_lock:
+            key = _db_signature()
+            if use_cache and key is not None:
+                with _payload_lock:
+                    if _payload_cache["key"] == key and _payload_cache["data"] is not None:
+                        cached = _payload_cache["data"]
+            if cached is None:
+                built = _build_dashboard_base()
+                post_key = _db_signature()
+                with _payload_lock:
+                    if post_key == key:
+                        _payload_cache["key"] = post_key
+                        _payload_cache["data"] = built
+                cached = built
     payload = dict(cached)
     payload["multi_agent_center"] = get_multi_agent_state()
     payload["paper_portfolio"] = load_paper_portfolio_payload()
@@ -438,7 +465,13 @@ def _load_etf_center(cur):
                    s.contradiction_notes, s.invalidation_conditions, s.next_watch_indicator,
                    s.credibility_grade, s.missing_data_pct, s.score_source, d.metrics_source
             FROM etf_master m
-            LEFT JOIN etf_daily_metrics d ON m.etf_code = d.etf_code
+            LEFT JOIN etf_daily_metrics d ON d.rowid = (
+                SELECT d2.rowid FROM etf_daily_metrics d2
+                WHERE d2.etf_code = m.etf_code
+                ORDER BY CASE WHEN d2.metrics_source = 'live' THEN 0 ELSE 1 END,
+                         d2.trade_date DESC, d2.rowid DESC
+                LIMIT 1
+            )
             LEFT JOIN etf_allocation_summary a ON m.etf_code = a.etf_code
             LEFT JOIN etf_dual_scores s ON m.etf_code = s.etf_code
             ORDER BY m.is_leveraged_or_inverse ASC, s.total_score_a_long_term DESC
@@ -491,24 +524,30 @@ def _load_etf_center(cur):
 
 def _build_dashboard_base():
     conn = get_connection()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
 
-    macro_latest, macro_series, asset_flows, scenarios = _load_macro_and_assets(cur)
-    gov = _load_governance_and_industries(cur)
-    active_model = gov["active_model"]
-    industries = gov["industries"]
-    institutional_flows = gov["institutional_flows"]
-    research_reports = gov["research_reports"]
+        macro_latest, macro_series, asset_flows, scenarios = _load_macro_and_assets(cur)
+        gov = _load_governance_and_industries(cur)
+        active_model = gov["active_model"]
+        industries = gov["industries"]
+        institutional_flows = gov["institutional_flows"]
+        research_reports = gov["research_reports"]
 
-    live_summary, live_metrics, _info, live_top_companies, live_indices = _load_live_market_data(conn, cur, industries)
-    etf_center = _load_etf_center(cur)
+        live_summary, live_metrics, _info, live_top_companies, live_indices = _load_live_market_data(conn, cur, industries)
+        etf_center = _load_etf_center(cur)
 
-    provenance = _data_provenance(cur)
-    live_backtest = compute_live_backtest(conn)
-    etf_forward = compute_etf_forward(conn)
-    timeline_history = build_timeline_history(conn)
-    strategy_sim = compute_strategy_sim(conn)
-    conn.close()
+        provenance = _data_provenance(cur)
+        live_backtest = compute_live_backtest(conn)
+        etf_forward = compute_etf_forward(conn)
+        timeline_history = build_timeline_history(conn)
+        strategy_sim = compute_strategy_sim(conn)
+        try:
+            daily_ind = [dict(r) for r in cur.execute("SELECT * FROM live_industry_daily")]
+        except Exception:  # noqa: BLE001 — 舊資料庫沒有這張表
+            daily_ind = []
+    finally:
+        conn.close()
     warnings = gov["warnings"]
     companies = gov["companies"]
     sources = gov["sources"]
@@ -553,13 +592,6 @@ def _build_dashboard_base():
     payload["home_pulse"] = compute_home_pulse(payload)
     # 即時資金流向桑基圖：外資／投信／自營商 → 各產業的淨買賣金額 (億元)
     # 其餘「手寫 → 即時」的後處理 (只改輸出，不改資料庫)：三大法人表、總體指標中的加權指數、仍是手寫的報告標示
-    cur2 = get_connection()
-    try:
-        daily_ind = [dict(r) for r in cur2.execute("SELECT * FROM live_industry_daily")]
-    except Exception:  # noqa: BLE001 — 舊資料庫沒有這張表
-        daily_ind = []
-    finally:
-        cur2.close()
     payload["institutional_flows"] = institutional_view(institutional_flows, daily_ind, {i["industry_id"]: i["industry_name"] for i in industries})
     payload["macro_latest"] = macro_with_live_taiex(payload["macro_latest"], live_indices)
     payload["macro_series"] = macro_series_with_live_taiex(payload["macro_series"], live_indices)
@@ -594,71 +626,77 @@ def update_weights_and_rescore(payload):
     now_str = now_iso()
 
     conn = get_connection()
-    cur = conn.cursor()
-    cur.execute("BEGIN IMMEDIATE")  # 先取得寫入鎖再產生版本號，避免兩個請求拿到同一個號碼
+    try:
+        cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")  # 先取得寫入鎖再產生版本號，避免兩個請求拿到同一個號碼
 
-    new_version = _next_model_version(cur)
+        new_version = _next_model_version(cur)
 
-    cur.execute("SELECT * FROM model_governance_configs WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
-    prev_cfg = dict(cur.fetchone())
-    old_version = prev_cfg["version_id"]
+        cur.execute("SELECT * FROM model_governance_configs WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
+        prev_cfg = dict(cur.fetchone())
+        old_version = prev_cfg["version_id"]
 
-    cur.execute("UPDATE model_governance_configs SET active = 0")
-    cur.execute("""
-        INSERT INTO model_governance_configs
-        (version_id, created_at, weights_json, thresholds_json, change_reason, active)
-        VALUES (?, ?, ?, ?, ?, 1)
-    """, (new_version, now_str, json.dumps(weights_dict, ensure_ascii=False), prev_cfg["thresholds_json"], reason))
+        cur.execute("UPDATE model_governance_configs SET active = 0")
+        cur.execute("""
+            INSERT INTO model_governance_configs
+            (version_id, created_at, weights_json, thresholds_json, change_reason, active)
+            VALUES (?, ?, ?, ?, ?, 1)
+        """, (new_version, now_str, json.dumps(weights_dict, ensure_ascii=False), prev_cfg["thresholds_json"], reason))
 
-    # 複製並以新權重重算產業分數
-    cur.execute("SELECT * FROM industry_rotation_scores WHERE model_version = ?", (old_version,))
-    old_rows = [dict(r) for r in cur.fetchall()]
-    for r in old_rows:
-        new_total = compute_weighted_total(r, weights_dict)
+        # 複製並以新權重重算產業分數
+        cur.execute("SELECT * FROM industry_rotation_scores WHERE model_version = ?", (old_version,))
+        old_rows = [dict(r) for r in cur.fetchall()]
+        for r in old_rows:
+            new_total = compute_weighted_total(r, weights_dict)
+
+            cur.execute("""
+                INSERT INTO industry_rotation_scores
+                (industry_id, as_of_date, period_covered, model_version,
+                 rel_strength_20d, rel_strength_60d, foreign_net_flow_trend, itc_net_flow_trend,
+                 dealer_net_flow_trend, etf_flow_impact, rev_yoy_pct, rev_mom_pct, margin_trend,
+                 capex_inventory_status, rotation_state, transition_tag,
+                 score_capital_flow, score_fundamentals, score_future_growth, score_institutional,
+                 score_valuation, total_weighted_score, short_term_momentum_score,
+                 mid_term_fundamental_score, long_term_structural_score, confidence_level,
+                 missing_data_pct, supporting_evidence, counter_evidence, invalidation_conditions, data_limitations)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                r["industry_id"], r["as_of_date"], r["period_covered"], new_version,
+                r["rel_strength_20d"], r["rel_strength_60d"], r["foreign_net_flow_trend"], r["itc_net_flow_trend"],
+                r["dealer_net_flow_trend"], r["etf_flow_impact"], r["rev_yoy_pct"], r["rev_mom_pct"], r["margin_trend"],
+                r["capex_inventory_status"], r["rotation_state"], r["transition_tag"],
+                r["score_capital_flow"], r["score_fundamentals"], r["score_future_growth"], r["score_institutional"],
+                r["score_valuation"], new_total, r["short_term_momentum_score"],
+                r["mid_term_fundamental_score"], r["long_term_structural_score"], r["confidence_level"],
+                r["missing_data_pct"], r["supporting_evidence"], r["counter_evidence"],
+                r["invalidation_conditions"], r["data_limitations"]
+            ))
 
         cur.execute("""
-            INSERT INTO industry_rotation_scores
-            (industry_id, as_of_date, period_covered, model_version,
-             rel_strength_20d, rel_strength_60d, foreign_net_flow_trend, itc_net_flow_trend,
-             dealer_net_flow_trend, etf_flow_impact, rev_yoy_pct, rev_mom_pct, margin_trend,
-             capex_inventory_status, rotation_state, transition_tag,
-             score_capital_flow, score_fundamentals, score_future_growth, score_institutional,
-             score_valuation, total_weighted_score, short_term_momentum_score,
-             mid_term_fundamental_score, long_term_structural_score, confidence_level,
-             missing_data_pct, supporting_evidence, counter_evidence, invalidation_conditions, data_limitations)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO ingestion_audit_logs
+            (run_timestamp, task_name, source_id, status, records_affected, message)
+            VALUES (?, ?, ?, ?, ?, ?)
         """, (
-            r["industry_id"], r["as_of_date"], r["period_covered"], new_version,
-            r["rel_strength_20d"], r["rel_strength_60d"], r["foreign_net_flow_trend"], r["itc_net_flow_trend"],
-            r["dealer_net_flow_trend"], r["etf_flow_impact"], r["rev_yoy_pct"], r["rev_mom_pct"], r["margin_trend"],
-            r["capex_inventory_status"], r["rotation_state"], r["transition_tag"],
-            r["score_capital_flow"], r["score_fundamentals"], r["score_future_growth"], r["score_institutional"],
-            r["score_valuation"], new_total, r["short_term_momentum_score"],
-            r["mid_term_fundamental_score"], r["long_term_structural_score"], r["confidence_level"],
-            r["missing_data_pct"], r["supporting_evidence"], r["counter_evidence"],
-            r["invalidation_conditions"], r["data_limitations"]
+            now_str, "MODEL_WEIGHT_RESCORE", "SRC_MOPS", "SUCCESS", len(old_rows),
+            f"模型權重已更新為版本 {new_version} (資金{int(w_cap*100)}%/基本面{int(w_fun*100)}%/成長{int(w_gro*100)}%/法人{int(w_ins*100)}%/估值{int(w_val*100)}%)，理由：{reason}"
         ))
 
-    cur.execute("""
-        INSERT INTO ingestion_audit_logs
-        (run_timestamp, task_name, source_id, status, records_affected, message)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (
-        now_str, "MODEL_WEIGHT_RESCORE", "SRC_MOPS", "SUCCESS", len(old_rows),
-        f"模型權重已更新為版本 {new_version} (資金{int(w_cap*100)}%/基本面{int(w_fun*100)}%/成長{int(w_gro*100)}%/法人{int(w_ins*100)}%/估值{int(w_val*100)}%)，理由：{reason}"
-    ))
+        # 只保留最近 KEEP_SCORE_VERSIONS 個版本 (含目前啟用版本) 的產業分數列
+        cur.execute("""
+            DELETE FROM industry_rotation_scores
+            WHERE model_version != ?
+              AND model_version NOT IN (
+                  SELECT version_id FROM model_governance_configs ORDER BY created_at DESC LIMIT ?
+              )
+        """, (new_version, KEEP_SCORE_VERSIONS))
 
-    # 只保留最近 KEEP_SCORE_VERSIONS 個版本 (含目前啟用版本) 的產業分數列
-    cur.execute("""
-        DELETE FROM industry_rotation_scores
-        WHERE model_version != ?
-          AND model_version NOT IN (
-              SELECT version_id FROM model_governance_configs ORDER BY created_at DESC LIMIT ?
-          )
-    """, (new_version, KEEP_SCORE_VERSIONS))
-
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
     invalidate_dashboard_cache()
     return new_version
 
@@ -672,77 +710,88 @@ def update_governance_settings(payload):
 
 def _update_governance_settings(payload):
     now_str = now_iso()
-    conn = get_connection()
-    cur = conn.cursor()
-
     action_type = payload.get("action_type", "THRESHOLDS")
     if action_type == "THRESHOLDS":
         try:
             th = validate_thresholds({k: float(payload.get(k, v)) for k, v in DEFAULT_THRESHOLDS.items()})
         except (TypeError, ValueError) as e:
-            conn.close()
             raise ValueError(f"門檻設定無效：{e}")
         lvl4_min, lvl3_min, lvl2_min, lvlR_cap_max = th["lvl4_min"], th["lvl3_min"], th["lvl2_min"], th["lvlR_cap_max"]
         reason = str(payload.get("reason") or "").strip()[:500] or "使用者自訂預警門檻"
 
-        cur.execute("SELECT * FROM model_governance_configs WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
-        active_cfg = dict(cur.fetchone())
-        new_th = {
-            "LEVEL 4": f"總分 >= {lvl4_min} 且 資金流向 >= 75 且 基本面 >= 80",
-            "LEVEL 3": f"總分 >= {lvl3_min} 且 資金與基本面同時轉強",
-            "LEVEL 2": f"總分 >= {lvl2_min} 或 基本面改善但市場尚未反映",
-            "LEVEL R": f"資金流向分數 < {lvlR_cap_max} 或 基本面惡化風險",
-            "numeric": {"lvl4_min": lvl4_min, "lvl3_min": lvl3_min, "lvl2_min": lvl2_min, "lvlR_cap_max": lvlR_cap_max}
-        }
-        cur.execute("""
-            UPDATE model_governance_configs
-            SET thresholds_json = ?, change_reason = ?
-            WHERE version_id = ?
-        """, (json.dumps(new_th, ensure_ascii=False), f"{active_cfg['change_reason']} | 門檻更新: {reason}", active_cfg["version_id"]))
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute("SELECT * FROM model_governance_configs WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
+            active_cfg = dict(cur.fetchone())
+            new_th = {
+                "LEVEL 4": f"總分 >= {lvl4_min} 且 資金流向 >= 75 且 基本面 >= 80",
+                "LEVEL 3": f"總分 >= {lvl3_min} 且 資金與基本面同時轉強",
+                "LEVEL 2": f"總分 >= {lvl2_min} 或 基本面改善但市場尚未反映",
+                "LEVEL R": f"資金流向分數 < {lvlR_cap_max} 或 基本面惡化風險",
+                "numeric": {"lvl4_min": lvl4_min, "lvl3_min": lvl3_min, "lvl2_min": lvl2_min, "lvlR_cap_max": lvlR_cap_max}
+            }
+            cur.execute("""
+                UPDATE model_governance_configs
+                SET thresholds_json = ?, change_reason = ?
+                WHERE version_id = ?
+            """, (json.dumps(new_th, ensure_ascii=False), f"{active_cfg['change_reason']} | 門檻更新: {reason}", active_cfg["version_id"]))
 
-        # 根據新門檻動態重算各產業在 trend_early_warnings 的預警等級
-        cur.execute("""
-            SELECT industry_id, total_weighted_score, score_capital_flow, score_fundamentals
-            FROM industry_rotation_scores WHERE model_version = ?
-        """, (active_cfg["version_id"],))
-        for r in cur.fetchall():
-            new_lvl = classify_alert_level(r["total_weighted_score"], r["score_capital_flow"], th)
-            if new_lvl is None:
-                continue
-            cur.execute("UPDATE trend_early_warnings SET alert_level = ? WHERE industry_id = ?", (new_lvl, r["industry_id"]))
+            # 根據新門檻動態重算各產業在 trend_early_warnings 的預警等級
+            cur.execute("""
+                SELECT industry_id, total_weighted_score, score_capital_flow, score_fundamentals
+                FROM industry_rotation_scores WHERE model_version = ?
+            """, (active_cfg["version_id"],))
+            for r in cur.fetchall():
+                new_lvl = classify_alert_level(r["total_weighted_score"], r["score_capital_flow"], th)
+                if new_lvl is None:
+                    continue
+                cur.execute("UPDATE trend_early_warnings SET alert_level = ? WHERE industry_id = ?", (new_lvl, r["industry_id"]))
 
-        cur.execute("""
-            INSERT INTO ingestion_audit_logs
-            (run_timestamp, task_name, source_id, status, records_affected, message)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (now_str, "THRESHOLD_GOVERNANCE_UPDATE", "SRC_TWSE", "SUCCESS", 7, f"預警門檻已更新 (L4>={lvl4_min}, L3>={lvl3_min}, L2>={lvl2_min}, LR<{lvlR_cap_max})：{reason}"))
-        conn.commit()
-        conn.close()
-        return {"updated": "THRESHOLDS", "thresholds": new_th}
+            cur.execute("""
+                INSERT INTO ingestion_audit_logs
+                (run_timestamp, task_name, source_id, status, records_affected, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (now_str, "THRESHOLD_GOVERNANCE_UPDATE", "SRC_TWSE", "SUCCESS", 7, f"預警門檻已更新 (L4>={lvl4_min}, L3>={lvl3_min}, L2>={lvl2_min}, LR<{lvlR_cap_max})：{reason}"))
+            conn.commit()
+            return {"updated": "THRESHOLDS", "thresholds": new_th}
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     elif action_type == "COMPANY_MAPPING":
         code = str(payload.get("company_code", "")).strip()
         new_ind_id = str(payload.get("mapped_industry_id", "")).strip()
-        cur.execute("SELECT 1 FROM industry_taxonomy WHERE industry_id = ?", (new_ind_id,))
-        if not cur.fetchone():
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute("SELECT 1 FROM industry_taxonomy WHERE industry_id = ?", (new_ind_id,))
+            if not cur.fetchone():
+                raise ValueError(f"未知的產業代碼：{new_ind_id}")
+            cur.execute("SELECT 1 FROM live_company_fundamentals WHERE company_code = ?", (code,))
+            if not cur.fetchone():
+                raise ValueError(f"找不到公司代號：{code}")
+            cur.execute("UPDATE live_company_fundamentals SET mapped_industry_id = ? WHERE company_code = ?", (new_ind_id, code))
+            cur.execute("UPDATE company_research_watchlist SET industry_id = ? WHERE ticker = ?", (new_ind_id, code))
+            cur.execute("""
+                INSERT INTO ingestion_audit_logs
+                (run_timestamp, task_name, source_id, status, records_affected, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (now_str, "INDUSTRY_TAXONOMY_REMAP", "SRC_MOPS", "SUCCESS", 1, f"已調整公司代號 {code} 之產業分類歸屬至 {new_ind_id}"))
+            conn.commit()
+            return {"updated": "COMPANY_MAPPING", "company_code": code, "mapped_industry_id": new_ind_id}
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
             conn.close()
-            raise ValueError(f"未知的產業代碼：{new_ind_id}")
-        cur.execute("SELECT 1 FROM live_company_fundamentals WHERE company_code = ?", (code,))
-        if not cur.fetchone():
-            conn.close()
-            raise ValueError(f"找不到公司代號：{code}")
-        cur.execute("UPDATE live_company_fundamentals SET mapped_industry_id = ? WHERE company_code = ?", (new_ind_id, code))
-        cur.execute("UPDATE company_research_watchlist SET industry_id = ? WHERE ticker = ?", (new_ind_id, code))
-        cur.execute("""
-            INSERT INTO ingestion_audit_logs
-            (run_timestamp, task_name, source_id, status, records_affected, message)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (now_str, "INDUSTRY_TAXONOMY_REMAP", "SRC_MOPS", "SUCCESS", 1, f"已調整公司代號 {code} 之產業分類歸屬至 {new_ind_id}"))
-        conn.commit()
-        conn.close()
-        return {"updated": "COMPANY_MAPPING", "company_code": code, "mapped_industry_id": new_ind_id}
 
-    conn.close()
     return {"updated": "NONE"}
 
 def probe_live_sources():
@@ -755,29 +804,35 @@ def probe_live_sources():
     now_str = now_iso()
     results = []
     conn = get_connection()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
 
-    for src_id, url in endpoints:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "TWFin-Intelligence-Research/1.0"})
-            with urllib.request.urlopen(req, timeout=4) as resp:
-                code = resp.status
-                status = "SUCCESS"
-                msg = f"成功連線官方端點 {url} (HTTP {code})"
-        except Exception as e:
-            status = "FALLBACK_USED"
-            msg = (f"外部端點連線失敗 ({type(e).__name__})：本次未取得新資料，畫面沿用資料庫中上一次成功擷取的內容"
-                   f"（其中標示為「種子」的區塊本來就是內建參考資料）")
+        for src_id, url in endpoints:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "TWFin-Intelligence-Research/1.0"})
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    code = resp.status
+                    status = "SUCCESS"
+                    msg = f"成功連線官方端點 {url} (HTTP {code})"
+            except Exception as e:
+                status = "FALLBACK_USED"
+                msg = (f"外部端點連線失敗 ({type(e).__name__})：本次未取得新資料，畫面沿用資料庫中上一次成功擷取的內容"
+                       f"（其中標示為「種子」的區塊本來就是內建參考資料）")
 
-        cur.execute("""
-            INSERT INTO ingestion_audit_logs
-            (run_timestamp, task_name, source_id, status, records_affected, message)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (now_str, "LIVE_CONNECTOR_CHECK", src_id, status, 0, msg))
-        results.append({"source_id": src_id, "url": url, "status": status, "message": msg})
+            cur.execute("""
+                INSERT INTO ingestion_audit_logs
+                (run_timestamp, task_name, source_id, status, records_affected, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (now_str, "LIVE_CONNECTOR_CHECK", src_id, status, 0, msg))
+            results.append({"source_id": src_id, "url": url, "status": status, "message": msg})
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
     invalidate_dashboard_cache()
     return results
 
@@ -789,17 +844,18 @@ def _composed_bundle():
             return (st.st_mtime_ns, st.st_size)
         except OSError:
             return None
-    key = (sig(BUNDLE_PATH), sig(DATA_JSON_PATH))
-    if _bundle_cache["key"] != key:
-        with open(BUNDLE_PATH, "r", encoding="utf-8") as f:
-            shell = f.read()
-        data = None
-        if key[1] is not None:
-            with open(DATA_JSON_PATH, "r", encoding="utf-8") as f:
-                data = f.read()
-        _bundle_cache["body"] = inline_snapshot(shell, data).encode("utf-8")
-        _bundle_cache["key"] = key
-    return _bundle_cache["body"]
+    with _bundle_lock:
+        key = (sig(BUNDLE_PATH), sig(DATA_JSON_PATH))
+        if _bundle_cache["key"] != key:
+            with open(BUNDLE_PATH, "r", encoding="utf-8") as f:
+                shell = f.read()
+            data = None
+            if key[1] is not None:
+                with open(DATA_JSON_PATH, "r", encoding="utf-8") as f:
+                    data = f.read()
+            _bundle_cache["body"] = inline_snapshot(shell, data).encode("utf-8")
+            _bundle_cache["key"] = key
+        return _bundle_cache["body"]
 
 
 def _bundle_requested(path):
@@ -859,6 +915,8 @@ class TWFinRequestHandler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
 
     def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         # 預設不快取；_send_bytes 已自行設定 Cache-Control (no-cache + ETag) 時不覆蓋
         if not getattr(self, "_cache_header_sent", False):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -974,8 +1032,32 @@ def _handle_probe_sources(payload):
     live_res = run_live_ingestion()
     shared_map = live_res.pop("shared_insti_map", None) if isinstance(live_res, dict) else None
     build_and_compute_etf_center(shared_insti_map=shared_map)
+
+    # 同步走完整的即時計算鏈路，避免僅跑基礎引擎造成 ETF 雙重列或回滾種子分數
+    live_updates = {}
+    for name, fn in (
+        ("live_etf", apply_live_etf),
+        ("live_us_etf", apply_live_us_etf),
+        ("live_etf_reports", apply_live_etf_reports),
+        ("live_scoring", apply_live_scoring),
+        ("live_watchlist", apply_live_watchlist),
+        ("live_reports", apply_live_reports),
+    ):
+        try:
+            live_updates[name] = fn()
+        except Exception as e:  # noqa: BLE001 — 單一即時步驟異常不中斷其餘更新且不回滾既有 live 資料
+            logger.warning("POST /api/probe_sources 步驟 %s 略過：%s", name, e)
+            live_updates[name] = {"applied": False, "error": f"{type(e).__name__}: {e}"}
+
     res = probe_live_sources()
-    return {"status": "ok", "probe_results": res, "live_ingestion": live_res, "dashboard": get_dashboard_payload()}
+    invalidate_dashboard_cache()
+    return {
+        "status": "ok",
+        "probe_results": res,
+        "live_ingestion": live_res,
+        "live_updates": live_updates,
+        "dashboard": get_dashboard_payload(),
+    }
 
 
 def _handle_proposal_decision(payload):
@@ -1006,28 +1088,29 @@ def _handle_run_session(payload):
 
 
 def _handle_paper_portfolio_decision(payload):
-    state_path, log_path = get_default_paths()
-    res = mark_to_market_from_db(state_path=state_path, log_path=log_path)
-    snap = res["snapshot"]
-    decision = dict(payload or {})
-    if not decision.get("trade_date"):
-        decision["trade_date"] = snap["as_of_date"]
-    try:
-        new_state, rows = validate_and_apply_decision(
-            res["state"],
-            decision,
-            prices_by_ticker=snap["prices"],
-            names_by_ticker=snap["names"],
-            leveraged_set=snap["leveraged_codes"],
-            force=bool(decision.get("force")),
-            decision_source="web_manual",
-        )
-    except PortfolioError as e:
-        raise ValueError(str(e)) from e
-    save_state(new_state, state_path)
-    append_trade_logs(rows, log_path)
-    if not os.environ.get("TWFIN_PORTFOLIO_STATE_PATH"):
-        sync_data_json(state_path=state_path, log_path=log_path)
+    with _portfolio_lock:
+        state_path, log_path = get_default_paths()
+        res = mark_to_market_from_db(state_path=state_path, log_path=log_path)
+        snap = res["snapshot"]
+        decision = dict(payload or {})
+        if not decision.get("trade_date"):
+            decision["trade_date"] = snap["as_of_date"]
+        try:
+            new_state, rows = validate_and_apply_decision(
+                res["state"],
+                decision,
+                prices_by_ticker=snap["prices"],
+                names_by_ticker=snap["names"],
+                leveraged_set=snap["leveraged_codes"],
+                force=bool(decision.get("force")),
+                decision_source="web_manual",
+            )
+        except PortfolioError as e:
+            raise ValueError(str(e)) from e
+        save_state(new_state, state_path)
+        append_trade_logs(rows, log_path)
+        if not os.environ.get("TWFIN_PORTFOLIO_STATE_PATH"):
+            sync_data_json(state_path=state_path, log_path=log_path)
     return {
         "status": "ok",
         "decision": {

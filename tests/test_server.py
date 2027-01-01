@@ -404,6 +404,328 @@ class TestServerAPI(unittest.TestCase):
                 os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = prev_l
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_security_headers_present_on_responses(self):
+        for path in ("/api/dashboard", "/api/health", "/"):
+            status, headers, _ = self._raw(path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff", path)
+            self.assertEqual(headers.get("Referrer-Policy"), "no-referrer", path)
+
+        req = urllib.request.Request(
+            self.base + "/api/rescore",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(ctx.exception.headers.get("Referrer-Policy"), "no-referrer")
+
+    def test_probe_sources_preserves_live_etfs_without_duplicates_and_runs_live_chain(self):
+        """POST /api/probe_sources 必須走完整即時鏈路，不可重複插入 ETF 列或回滾既有 live 資料。"""
+        import db
+        import etf_engine
+
+        orig_fetch = etf_engine._fetch_json
+        orig_ingest = server.run_live_ingestion
+        orig_probe = server.probe_live_sources
+        orig_live_etf = server.apply_live_etf
+        orig_live_us_etf = server.apply_live_us_etf
+        orig_live_etf_rpts = server.apply_live_etf_reports
+        orig_live_scoring = server.apply_live_scoring
+        orig_live_watch = server.apply_live_watchlist
+        orig_live_rpts = server.apply_live_reports
+        called = []
+
+        try:
+            etf_engine._fetch_json = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("offline"))
+            etf_engine.build_and_compute_etf_center()
+
+            # 模擬資料庫已有最新 live ETF 行情與雙軌評分
+            conn = db.get_connection()
+            try:
+                conn.execute(
+                    """UPDATE etf_daily_metrics
+                       SET trade_date = '2026-12-23', close_price = 199.5, metrics_source = 'live'
+                       WHERE etf_code = '0050'"""
+                )
+                conn.execute(
+                    """UPDATE etf_dual_scores
+                       SET as_of_date = '2026-12-23', total_score_a_long_term = 91.25, score_source = 'live'
+                       WHERE etf_code = '0050'"""
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            server.run_live_ingestion = lambda: {"ok": True, "shared_insti_map": {}}
+            server.probe_live_sources = lambda: [{"source_id": "SRC_TWSE", "status": "SUCCESS", "message": "mock"}]
+            server.apply_live_etf = lambda: (called.append("live_etf") or {"applied": True})
+            server.apply_live_us_etf = lambda: (called.append("live_us_etf") or {"applied": False})
+            server.apply_live_etf_reports = lambda: (called.append("live_etf_reports") or {"applied": False})
+            server.apply_live_scoring = lambda: (called.append("live_scoring") or {"applied": False})
+            server.apply_live_watchlist = lambda: (called.append("live_watchlist") or {"applied": False})
+            server.apply_live_reports = lambda: (called.append("live_reports") or {"applied": False})
+
+            status, body = self._post("/api/probe_sources", {})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(
+                called,
+                ["live_etf", "live_us_etf", "live_etf_reports", "live_scoring", "live_watchlist", "live_reports"],
+            )
+
+            # 驗證資料庫中每檔 ETF 僅有一列且 0050 live 行情與評分未被回滾
+            conn = db.get_connection()
+            try:
+                dups = conn.execute(
+                    "SELECT etf_code, COUNT(*) c FROM etf_daily_metrics GROUP BY etf_code HAVING c > 1"
+                ).fetchall()
+                self.assertEqual(dups, [])
+                row_dm = conn.execute(
+                    "SELECT trade_date, close_price, metrics_source FROM etf_daily_metrics WHERE etf_code = '0050'"
+                ).fetchone()
+                self.assertEqual(row_dm["trade_date"], "2026-12-23")
+                self.assertEqual(row_dm["close_price"], 199.5)
+                self.assertEqual(row_dm["metrics_source"], "live")
+                row_sc = conn.execute(
+                    "SELECT as_of_date, total_score_a_long_term, score_source FROM etf_dual_scores WHERE etf_code = '0050'"
+                ).fetchone()
+                self.assertEqual(row_sc["as_of_date"], "2026-12-23")
+                self.assertEqual(row_sc["total_score_a_long_term"], 91.25)
+                self.assertEqual(row_sc["score_source"], "live")
+            finally:
+                conn.close()
+
+            # 驗證儀表板輸出 ETF 清單無重複代號
+            etf_codes = [e["etf_code"] for e in body["dashboard"]["etf_center"]["etfs"]]
+            self.assertEqual(len(etf_codes), len(set(etf_codes)))
+        finally:
+            etf_engine._fetch_json = orig_fetch
+            server.run_live_ingestion = orig_ingest
+            server.probe_live_sources = orig_probe
+            server.apply_live_etf = orig_live_etf
+            server.apply_live_us_etf = orig_live_us_etf
+            server.apply_live_etf_reports = orig_live_etf_rpts
+            server.apply_live_scoring = orig_live_scoring
+            server.apply_live_watchlist = orig_live_watch
+            server.apply_live_reports = orig_live_rpts
+            server.invalidate_dashboard_cache()
+
+    def test_seed_preserves_custom_active_model_version_invariant(self):
+        """重跑 seed_and_compute_all 不得將 v1.0.0 重設為 active=1，必須保留自訂啟用版本的唯一性。"""
+        import db
+
+        w = {
+            "capital_flow": 0.30,
+            "fundamentals": 0.25,
+            "future_growth": 0.20,
+            "institutional": 0.15,
+            "valuation": 0.10,
+            "reason": "custom active invariant test",
+        }
+        status, body = self._post("/api/rescore", w)
+        self.assertEqual(status, 200)
+        custom_ver = body["new_version"]
+
+        # 模擬排程重跑 seed_and_compute_all()
+        seed_and_compute_all()
+        server.invalidate_dashboard_cache()
+
+        conn = db.get_connection()
+        try:
+            active_rows = conn.execute(
+                "SELECT version_id FROM model_governance_configs WHERE active = 1"
+            ).fetchall()
+            self.assertEqual([r["version_id"] for r in active_rows], [custom_ver])
+            v1 = conn.execute(
+                "SELECT active FROM model_governance_configs WHERE version_id = 'v1.0.0'"
+            ).fetchone()
+            self.assertEqual(v1["active"], 0)
+        finally:
+            conn.close()
+
+    def test_db_pragmas_wal_fk_and_checkpoint(self):
+        """每條 SQLite 連線皆啟用 foreign_keys、busy_timeout 與 WAL；checkpoint 可安全收斂。"""
+        import db
+
+        conn = db.get_connection()
+        try:
+            fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+            bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            jm = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+            self.assertEqual(fk, 1)
+            self.assertGreaterEqual(bt, 15000)
+            self.assertEqual(jm, "wal")
+        finally:
+            conn.close()
+
+        db.checkpoint_database(switch_to_delete=True)
+        # 驗證已收斂為 delete，且下次 get_connection 會重新啟用 WAL
+        raw = db.sqlite3.connect(db.DB_PATH)
+        try:
+            self.assertEqual(raw.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+        finally:
+            raw.close()
+
+        conn2 = db.get_connection()
+        try:
+            self.assertEqual(conn2.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+        finally:
+            conn2.close()
+
+    def test_build_dashboard_base_uses_single_db_connection(self):
+        """_build_dashboard_base 只開啟一條資料庫連線，消除不必要的雙開連線。"""
+        orig_get_conn = server.get_connection
+        open_count = 0
+
+        def counting_conn():
+            nonlocal open_count
+            open_count += 1
+            return orig_get_conn()
+
+        server.get_connection = counting_conn
+        try:
+            payload = server._build_dashboard_base()
+            self.assertIn("institutional_flows", payload)
+            self.assertEqual(open_count, 1)
+        finally:
+            server.get_connection = orig_get_conn
+
+    def test_rescore_rolls_back_and_closes_connection_on_exception(self):
+        """update_weights_and_rescore 在 BEGIN IMMEDIATE 交易中途失敗時必須回滾並關閉連線，不殘留鎖。"""
+        import db
+
+        orig_compute = server.compute_weighted_total
+        conn_before = db.get_connection()
+        try:
+            active_before = conn_before.execute(
+                "SELECT version_id FROM model_governance_configs WHERE active = 1"
+            ).fetchone()[0]
+        finally:
+            conn_before.close()
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("simulated mid-transaction failure")
+
+        server.compute_weighted_total = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                server.update_weights_and_rescore({
+                    "capital_flow": 0.25,
+                    "fundamentals": 0.25,
+                    "future_growth": 0.20,
+                    "institutional": 0.15,
+                    "valuation": 0.15,
+                    "reason": "rollback test",
+                })
+        finally:
+            server.compute_weighted_total = orig_compute
+
+        # 驗證交易已完全回滾且寫入鎖已釋放 (可立即開啟新寫入交易)
+        conn_after = db.get_connection()
+        try:
+            active_after = conn_after.execute(
+                "SELECT version_id FROM model_governance_configs WHERE active = 1"
+            ).fetchall()
+            self.assertEqual([r[0] for r in active_after], [active_before])
+            conn_after.execute("BEGIN IMMEDIATE")
+            conn_after.rollback()
+        finally:
+            conn_after.close()
+
+    def test_concurrent_dashboard_payload_single_flight_cache(self):
+        """快取失效時多執行緒同時呼叫 get_dashboard_payload，只應觸發一次 _build_dashboard_base。"""
+        orig_build = server._build_dashboard_base
+        build_calls = 0
+        count_lock = threading.Lock()
+        barrier = threading.Barrier(6)
+
+        def slow_build():
+            nonlocal build_calls
+            import time
+            time.sleep(0.05)
+            with count_lock:
+                build_calls += 1
+            return orig_build()
+
+        server.invalidate_dashboard_cache()
+        server._build_dashboard_base = slow_build
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                results.append(server.get_dashboard_payload(use_cache=True))
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+        finally:
+            server._build_dashboard_base = orig_build
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 6)
+        self.assertEqual(build_calls, 1)
+
+    def test_concurrent_paper_portfolio_decisions_serialized_safely(self):
+        """多執行緒同時送出模擬投組決策時必須由執行緒鎖序列化，不產生毀損 JSON 或漏記日誌。"""
+        tmp = tempfile.mkdtemp(prefix="twfin_pp_conc_")
+        prev_s = os.environ.get("TWFIN_PORTFOLIO_STATE_PATH")
+        prev_l = os.environ.get("TWFIN_PORTFOLIO_LOG_PATH")
+        os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = os.path.join(tmp, "state.json")
+        os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = os.path.join(tmp, "log.csv")
+        try:
+            barrier = threading.Barrier(4)
+            outcomes = []
+            lock = threading.Lock()
+
+            def submit(idx):
+                barrier.wait(timeout=5)
+                st, body = self._post(
+                    "/api/paper_portfolio/decision",
+                    {
+                        "trade_date": f"2026-12-{10 + idx:02d}",
+                        "action": "BUY",
+                        "orders": [{"action": "BUY", "ticker": "0050", "shares": 100}],
+                        "reason": f"concurrent order {idx}",
+                        "force": True,
+                    },
+                )
+                with lock:
+                    outcomes.append((st, body))
+
+            threads = [threading.Thread(target=submit, args=(i,)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+
+            self.assertEqual(len(outcomes), 4)
+            self.assertTrue(all(st == 200 for st, _ in outcomes), outcomes)
+            with open(os.environ["TWFIN_PORTFOLIO_STATE_PATH"], "r", encoding="utf-8") as f:
+                state = json.load(f)
+            self.assertEqual(state["holdings"]["0050"]["shares"], 400)
+            from paper_portfolio import read_trade_logs
+            self.assertEqual(len(read_trade_logs(os.environ["TWFIN_PORTFOLIO_LOG_PATH"])), 4)
+        finally:
+            if prev_s is None:
+                os.environ.pop("TWFIN_PORTFOLIO_STATE_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = prev_s
+            if prev_l is None:
+                os.environ.pop("TWFIN_PORTFOLIO_LOG_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = prev_l
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

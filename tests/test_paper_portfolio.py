@@ -316,6 +316,21 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn("paper_portfolio", updated)
         self.assertEqual(updated["paper_portfolio"]["state"]["cash_twd"], 1_000_000.0)
 
+    def test_sync_data_json_matches_export_standalone_compact_format(self):
+        """sync_data_json() 必須與 export_standalone.serialize_data() 使用一致的精簡單行 JSON 格式。"""
+        from export_standalone import serialize_data
+
+        pp.load_or_init_state(self.state_path, self.log_path)
+        ok = pp.sync_data_json(state_path=self.state_path, log_path=self.log_path, data_json_path=self.data_json_path)
+        self.assertTrue(ok)
+        with open(self.data_json_path, "r", encoding="utf-8") as f:
+            raw_text = f.read()
+        parsed = json.loads(raw_text)
+        self.assertEqual(raw_text, serialize_data(parsed))
+        self.assertEqual(raw_text.count("\n"), 1)
+        self.assertNotIn("\n ", raw_text)
+        self.assertTrue(raw_text.endswith("\n"))
+
     def test_decision_from_env_and_apply_env(self):
         dec, force = pp.decision_from_env({
             "INPUT_TRADE_DATE": "2026-12-10",

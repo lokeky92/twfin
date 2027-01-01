@@ -19,6 +19,7 @@ import math
 import os
 import statistics
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import now_iso  # noqa: E402
@@ -556,11 +557,25 @@ def ensure_csv_header(log_path=DEFAULT_LOG_PATH):
         writer.writeheader()
 
 
+def _atomic_write_text(path, text, encoding="utf-8"):
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".twfin", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="\n") as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_state(state, state_path=DEFAULT_STATE_PATH):
-    os.makedirs(os.path.dirname(state_path) or ".", exist_ok=True)
-    with open(state_path, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    text = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
+    _atomic_write_text(state_path, text)
 
 
 def load_or_init_state(state_path=DEFAULT_STATE_PATH, log_path=DEFAULT_LOG_PATH, initial_capital=INITIAL_CAPITAL_TWD):
@@ -824,8 +839,9 @@ def sync_data_json(state_path=DEFAULT_STATE_PATH, log_path=DEFAULT_LOG_PATH, dat
     payload["paper_portfolio"] = load_paper_portfolio_payload(
         state_path=state_path, log_path=log_path, data_json_path=data_json_path
     )
-    with open(data_json_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
+    # 與 export_standalone.serialize_data 一致採用精簡單行 JSON，避免體積膨脹與整檔 diff 震盪
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+    _atomic_write_text(data_json_path, serialized)
     return True
 
 

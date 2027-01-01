@@ -712,12 +712,34 @@ CREATE INDEX IF NOT EXISTS idx_lcf_rev ON live_company_fundamentals(rev_current_
 CREATE INDEX IF NOT EXISTS idx_etf_daily_code ON etf_daily_metrics(etf_code);
 """
 
+BUSY_TIMEOUT_MS = 15000
+
+
 def get_connection():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    # timeout：伺服器多執行緒同時寫入時等待鎖釋放，而不是立即拋出 "database is locked"
-    conn = sqlite3.connect(DB_PATH, timeout=15)
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    # timeout + busy_timeout：伺服器多執行緒同時寫入時等待鎖釋放，而不是立即拋出 "database is locked"
+    conn = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_MS / 1000.0)
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+def checkpoint_database(switch_to_delete=False):
+    """將 WAL 日誌收斂寫回主資料庫檔，避免單檔上傳或備份時遺失 -wal 內容。"""
+    if not os.path.exists(DB_PATH):
+        return
+    conn = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_MS / 1000.0)
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if switch_to_delete:
+            conn.execute("PRAGMA journal_mode = DELETE")
+    finally:
+        conn.close()
 
 def _migrate(conn):
     """既有資料庫補上後來新增的欄位 (CREATE TABLE IF NOT EXISTS 不會修改已存在的表)。"""
@@ -749,10 +771,12 @@ def _migrate(conn):
 
 def init_database():
     conn = get_connection()
-    with conn:
-        conn.executescript(SCHEMA_SQL)
-        _migrate(conn)
-    conn.close()
+    try:
+        with conn:
+            conn.executescript(SCHEMA_SQL)
+            _migrate(conn)
+    finally:
+        conn.close()
     return DB_PATH
 
 if __name__ == "__main__":

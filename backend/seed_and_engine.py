@@ -12,11 +12,28 @@ NOW_STR = "2026-11-22T00:55:00+08:00"
 def seed_and_compute_all():
     init_database()
     conn = get_connection()
+    try:
+        _seed_and_compute_with_conn(conn)
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print("All real baseline data, scores, warnings, and governance logs seeded into SQLite.")
+
+
+def _seed_and_compute_with_conn(conn):
     cur = conn.cursor()
 
     # 1. 模型治理與初始權重設定 (PART 4 & PART 8)
+    # 僅初始化空白/缺失版本；若使用者已啟用其他自訂權重版本，絕不重設 v1.0.0 為 active=1
+    has_active = cur.execute(
+        "SELECT 1 FROM model_governance_configs WHERE active = 1 LIMIT 1"
+    ).fetchone() is not None
     cur.execute("""
-        INSERT OR REPLACE INTO model_governance_configs
+        INSERT OR IGNORE INTO model_governance_configs
         (version_id, created_at, weights_json, thresholds_json, change_reason, active)
         VALUES (?, ?, ?, ?, ?, ?)
     """, (
@@ -38,8 +55,12 @@ def seed_and_compute_all():
             "LEVEL R": "資金加速撤退 (資金分數 < 45) 或 基本面惡化 / 高估值擁擠反轉風險"
         }, ensure_ascii=False),
         "初始基準版本 (Fable 5.2 PART 4 標準權重 25/25/20/15/15)",
-        1
+        0 if has_active else 1
     ))
+    if not has_active and cur.execute(
+        "SELECT 1 FROM model_governance_configs WHERE active = 1 LIMIT 1"
+    ).fetchone() is None:
+        cur.execute("UPDATE model_governance_configs SET active = 1 WHERE version_id = 'v1.0.0'")
 
     # 2. 資料來源清單 (PART 3 & PART 11-B)
     sources = [
@@ -57,7 +78,7 @@ def seed_and_compute_all():
         ("SRC_INTL_MKT", "國際市場與美股 ETF 正式授權資料 (Twelve Data / FRED)", "國際", "Twelve Data / Federal Reserve (FRED)", "https://twelvedata.com/", "B", "Official REST API", 1, "免費層級需申請正式 API 金鑰 (TWELVE_DATA_API_KEY / FRED_API_KEY)", "依各官方 API 授權條款使用，不採用非官方爬蟲", "每日收盤", 0, "未設定金鑰或配額不足時安全略過並誠實留空，不使用非官方來源或假數字", "ACTIVE", NOW_STR)
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO data_sources
+        INSERT OR IGNORE INTO data_sources
         (source_id, source_name, category, publisher, source_url, quality_grade, access_method,
          api_key_required, cost_tier, license_terms, update_frequency, publication_lag_days,
          fallback_strategy, status, last_verified_at)
@@ -91,7 +112,7 @@ def seed_and_compute_all():
         ("TW_TAIEX_INDEX", "台股發行量加權股價指數 (TAIEX)", "M02", "SRC_TWSE", "DIRECT_STAT", "點", "TWD", "NSA", "臺灣證券交易所發行量加權股價指數", "反映台股上市整體市值變化", "MARK_MISSING_NO_IMPUTE")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO data_dictionary
+        INSERT OR IGNORE INTO data_dictionary
         (metric_code, metric_name, module_id, source_id, observation_type, unit, currency,
          seasonal_adjustment, statistical_scope, calculation_method, missing_value_policy)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -155,12 +176,17 @@ def seed_and_compute_all():
         ("INTL_SOX_INDEX", "2026-11-20", "2026-11-21", NOW_STR, 8415.0, 8415.0, 9420.0, -10.67, 42.50, "C", "DIRECT_STAT", "v1.0", "費半指數11/20~21遭逢AI監管、海外資料中心稅收政策與治理風暴四大利空，單日重挫逾10%回落至8,400點上下"),
         ("TW_TAIEX_INDEX", "2026-11-20", "2026-11-21", NOW_STR, 38650.0, 38650.0, 41200.0, -6.19, 54.80, "A", "DIRECT_STAT", "v1.0", "台股11月於36,000~42,000點高檔劇烈震盪，金管會祭出限空令與投信/0050單月2,200億買盤護盤，於四萬點關卡多空攻防")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO macro_observations
-        (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value,
-         prev_value, mom_pct, yoy_pct, quality_grade, observation_type, revision_version, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, macro_obs)
+    existing_macro = {
+        (r[0], r[1]) for r in cur.execute("SELECT metric_code, period_covered FROM macro_observations")
+    }
+    missing_macro = [row for row in macro_obs if (row[0], row[1]) not in existing_macro]
+    if missing_macro:
+        cur.executemany("""
+            INSERT OR IGNORE INTO macro_observations
+            (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value,
+             prev_value, mom_pct, yoy_pct, quality_grade, observation_type, revision_version, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, missing_macro)
 
     # 5. MODULE 02: 台灣整體資產配置與資金流向矩陣 (嚴格區分直接統計、代理指標與避免重複計算)
     asset_flows = [
@@ -196,7 +222,7 @@ def seed_and_compute_all():
          "SRC_CBC", "實質經濟資金需求極強，AI晶圓代工(2nm/CoWoS)與伺服器供應鏈擴產帶動企業週轉金與資本支出貸款利率升至2.254%。")
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO asset_allocation_flows
+        INSERT OR IGNORE INTO asset_allocation_flows
         (flow_id, period_covered, release_date, source_pool, asset_class, sub_category,
          total_scale_value, scale_unit, net_flow_value, flow_direction, observation_type,
          quality_grade, statistical_scope, double_counting_guard, source_id, notes)
@@ -249,7 +275,7 @@ def seed_and_compute_all():
          "內需服務與醫療", 58.0, "分化整理")  # 刻意保留一項次產業鏈條跨度過大、訂單與庫存資料缺失比例高(>40%)的產業，遵循 PART 4 & PART 10-7「資料不足的產業不得硬排名」
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO industry_taxonomy
+        INSERT OR IGNORE INTO industry_taxonomy
         (industry_id, major_category, industry_name, sub_sectors, representative_companies,
          supply_chain_stage, data_completeness_pct, cycle_stage)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -426,18 +452,23 @@ def seed_and_compute_all():
          "待第二階段將『生技醫療』『電信服務』『觀光餐飲零售』拆分為三個獨立次產業並補足衛福部藥證/經濟部批發零售餐飲營業額細項後，方納入量化排名。",
          "【系統防呆示範】依據規格書PART 4與PART 10第7點『資料不足的產業不得硬排名』，本項明確標示不可評分並排除於綜合總分排名之外。")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO industry_rotation_scores
-        (industry_id, as_of_date, period_covered, model_version,
-         rel_strength_20d, rel_strength_60d, foreign_net_flow_trend, itc_net_flow_trend,
-         dealer_net_flow_trend, etf_flow_impact, rev_yoy_pct, rev_mom_pct, margin_trend,
-         capex_inventory_status, rotation_state, transition_tag,
-         score_capital_flow, score_fundamentals, score_future_growth, score_institutional,
-         score_valuation, total_weighted_score, short_term_momentum_score,
-         mid_term_fundamental_score, long_term_structural_score, confidence_level,
-         missing_data_pct, supporting_evidence, counter_evidence, invalidation_conditions, data_limitations)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, rotation_rows)
+    existing_scores = {
+        (r[0], r[1]) for r in cur.execute("SELECT industry_id, model_version FROM industry_rotation_scores")
+    }
+    missing_scores = [row for row in rotation_rows if (row[0], row[3]) not in existing_scores]
+    if missing_scores:
+        cur.executemany("""
+            INSERT OR IGNORE INTO industry_rotation_scores
+            (industry_id, as_of_date, period_covered, model_version,
+             rel_strength_20d, rel_strength_60d, foreign_net_flow_trend, itc_net_flow_trend,
+             dealer_net_flow_trend, etf_flow_impact, rev_yoy_pct, rev_mom_pct, margin_trend,
+             capex_inventory_status, rotation_state, transition_tag,
+             score_capital_flow, score_fundamentals, score_future_growth, score_institutional,
+             score_valuation, total_weighted_score, short_term_momentum_score,
+             mid_term_fundamental_score, long_term_structural_score, confidence_level,
+             missing_data_pct, supporting_evidence, counter_evidence, invalidation_conditions, data_limitations)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, missing_scores)
 
     # 8. MODULE 06: 個股研究中心與四類研究名單 (優先研究 / 中長期觀察 / 等待估值合理 / 基本面或風險不佳)
     watchlist = [
@@ -540,14 +571,18 @@ def seed_and_compute_all():
          "亞洲乙烯/PVC/PP利差連續兩季顯著轉正且月營收年增率重回10%以上。",
          "2026-11-21", "SRC_MOPS")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO company_research_watchlist
-        (ticker, company_name, industry_id, watchlist_category, supply_chain_position,
-         latest_rev_period, latest_rev_billion_twd, rev_mom_pct, rev_yoy_pct,
-         eps_ttm_or_est, pe_ratio_status, institutional_ownership_trend,
-         bull_case, bear_case, valuation_risk, invalidation_condition, as_of_date, source_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, watchlist)
+    has_live_watchlist = cur.execute(
+        "SELECT 1 FROM company_research_watchlist WHERE text_source = 'live' LIMIT 1"
+    ).fetchone() is not None
+    if not has_live_watchlist:
+        cur.executemany("""
+            INSERT OR IGNORE INTO company_research_watchlist
+            (ticker, company_name, industry_id, watchlist_category, supply_chain_position,
+             latest_rev_period, latest_rev_billion_twd, rev_mom_pct, rev_yoy_pct,
+             eps_ttm_or_est, pe_ratio_status, institutional_ownership_trend,
+             bull_case, bear_case, valuation_risk, invalidation_condition, as_of_date, source_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, watchlist)
 
     # 9. MODULE 07: 產業趨勢提前預警引擎 (LEVEL 0 ~ LEVEL 4, LEVEL R)
     warnings = [
@@ -607,13 +642,18 @@ def seed_and_compute_all():
          "股價淨值比(P/B)已處歷史極低位置，且部分廠商切入AI電子級特化材料具轉型契機。",
          "亞洲主要石化與鋼鐵產品利差連續一季轉正，且外資由連續賣超轉為連續買超20日。")
     ]
-    cur.executemany("""
-        INSERT OR REPLACE INTO trend_early_warnings
-        (warning_id, industry_id, alert_level, signal_category, horizon, trigger_reason,
-         raw_data_evidence, triggered_at, source_id, credibility_grade, missing_data_notes,
-         counter_evidence, invalidation_conditions)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, warnings)
+    existing_warn_inds = {
+        r[0] for r in cur.execute("SELECT DISTINCT industry_id FROM trend_early_warnings")
+    }
+    missing_warnings = [w for w in warnings if w[1] not in existing_warn_inds]
+    if missing_warnings:
+        cur.executemany("""
+            INSERT OR IGNORE INTO trend_early_warnings
+            (warning_id, industry_id, alert_level, signal_category, horizon, trigger_reason,
+             raw_data_evidence, triggered_at, source_id, credibility_grade, missing_data_notes,
+             counter_evidence, invalidation_conditions)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, missing_warnings)
 
     # 10. PART 5: 情境分析與風險管理 (樂觀 / 中性 / 悲觀)
     scenarios = [
@@ -645,14 +685,14 @@ def seed_and_compute_all():
          "只要台灣外銷訂單與台積電/鴻海月營收維持40%以上高年增，悲觀情境僅止於金融市場估值修正而非實體經濟衰退。", NOW_STR)
     ]
     cur.executemany("""
-        INSERT OR REPLACE INTO scenario_analyses
+        INSERT OR IGNORE INTO scenario_analyses
         (scenario_id, scenario_name, probability_weight, trigger_conditions,
          monitoring_indicators, beneficiary_industries, vulnerable_industries,
          capital_flow_direction, counter_evidence, invalidation_conditions, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, scenarios)
 
-    # 11. 記錄擷取與運算審計日誌
+    # 11. 記錄擷取與運算審計日誌 (僅初次建立種子時寫入一次，避免每次排程重複堆疊)
     audit_logs = [
         (NOW_STR, "MACRO_M01_M03_INGEST", "SRC_CBC", "SUCCESS", 22, "成功載入央行2026年9月M1B(7.20%)、M2(7.24%)、放款與投資(+9.79%)、證券劃撥存款(4.6981兆)及10月外匯存底(5,964.37億美元)、五大銀行放款利率(2.254%)真實數據"),
         (NOW_STR, "MACRO_EXPORT_GDP_CPI_INGEST", "SRC_MOEA", "SUCCESS", 12, "成功載入2026年10月外銷訂單(1,238.2億美元,+78.3%)、海關出口(967.6億美元,+58.9%)、CPI(+2.33%)、Q3 GDP(+14.36%)及9月景氣燈號(41分紅燈)真實數據"),
@@ -660,15 +700,15 @@ def seed_and_compute_all():
         (NOW_STR, "INDUSTRY_ROTATION_SCORE_M04", "SRC_MOPS", "SUCCESS", 14, "完成14大產業分類與2026年10~11月資金輪動評分；其中1項(生技/電信/觀光綜合類)因異質與缺失比例42%自動觸發防呆標示為『不可評分』"),
         (NOW_STR, "EARLY_WARNING_ENGINE_M07", "SRC_TWSE", "SUCCESS", 7, "多因子預警引擎觸發7項預警訊號 (含LEVEL 4晶圓代工、LEVEL 3 AI伺服器/金控/散熱、LEVEL 2 CPO網通、LEVEL R 營建/塑化鋼鐵)")
     ]
-    cur.executemany("""
-        INSERT INTO ingestion_audit_logs
-        (run_timestamp, task_name, source_id, status, records_affected, message)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, audit_logs)
-
-    conn.commit()
-    conn.close()
-    print("All real baseline data, scores, warnings, and governance logs seeded into SQLite.")
+    if cur.execute(
+        "SELECT 1 FROM ingestion_audit_logs WHERE task_name = 'MACRO_M01_M03_INGEST' AND run_timestamp = ? LIMIT 1",
+        (NOW_STR,),
+    ).fetchone() is None:
+        cur.executemany("""
+            INSERT INTO ingestion_audit_logs
+            (run_timestamp, task_name, source_id, status, records_affected, message)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, audit_logs)
 
 if __name__ == "__main__":
     seed_and_compute_all()

@@ -167,34 +167,56 @@ function renderLoginPage(errorMsg = "") {
 </html>`;
 }
 
-function decodeGzipResponse(b64Str, contentType, extraHeaders = {}) {
-  const binStr = atob(b64Str);
-  const bytes = new Uint8Array(binStr.length);
-  for (let i = 0; i < binStr.length; i++) {
-    bytes[i] = binStr.charCodeAt(i);
+// 模組層級快取 base64 解碼後的 pre-compressed bytes 與解壓縮後 bytes，避免每次請求重複耗費 Workers CPU
+const _b64BytesCache = new Map();
+const _gunzipBytesCache = new Map();
+
+export function decodeBase64Bytes(b64Str) {
+  let cached = _b64BytesCache.get(b64Str);
+  if (!cached) {
+    const binStr = atob(b64Str);
+    cached = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      cached[i] = binStr.charCodeAt(i);
+    }
+    _b64BytesCache.set(b64Str, cached);
   }
-  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      ...SECURITY_HEADERS,
-      "Content-Type": contentType,
-      ...extraHeaders,
-    },
-  });
+  return cached;
 }
 
-function decodeBase64Bytes(b64Str) {
-  const binStr = atob(b64Str);
-  const bytes = new Uint8Array(binStr.length);
-  for (let i = 0; i < binStr.length; i++) {
-    bytes[i] = binStr.charCodeAt(i);
+async function getDecompressedBytes(b64Str) {
+  let pending = _gunzipBytesCache.get(b64Str);
+  if (!pending) {
+    const gzBytes = decodeBase64Bytes(b64Str);
+    pending = (async () => {
+      const stream = new Response(gzBytes).body.pipeThrough(new DecompressionStream("gzip"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    })();
+    _gunzipBytesCache.set(b64Str, pending);
+    pending.catch(() => _gunzipBytesCache.delete(b64Str));
   }
-  return bytes;
+  return pending;
 }
 
-function decodeHtmlResponse() {
-  return decodeGzipResponse(HTML_GZ_B64, "text/html; charset=utf-8");
+async function decodeGzipResponse(b64Str, contentType, extraHeaders = {}, request = null) {
+  const acceptEnc = request ? (request.headers.get("Accept-Encoding") || "") : "";
+  const headers = {
+    ...SECURITY_HEADERS,
+    "Content-Type": contentType,
+    Vary: "Accept-Encoding",
+    ...extraHeaders,
+  };
+  if (/\bgzip\b/i.test(acceptEnc)) {
+    const gzBytes = decodeBase64Bytes(b64Str);
+    headers["Content-Encoding"] = "gzip";
+    return new Response(gzBytes, { status: 200, headers });
+  }
+  const plainBytes = await getDecompressedBytes(b64Str);
+  return new Response(plainBytes, { status: 200, headers });
+}
+
+function decodeHtmlResponse(request = null) {
+  return decodeGzipResponse(HTML_GZ_B64, "text/html; charset=utf-8", {}, request);
 }
 
 // ---------------------------------------------------------------------------
@@ -474,10 +496,15 @@ export default {
           },
         });
       }
-      return decodeGzipResponse(DATA_GZ_B64, "application/json; charset=utf-8", {
-        ...(!isUnset(DATA_ETAG) ? { ETag: DATA_ETAG } : {}),
-        "Cache-Control": "private, no-cache",
-      });
+      return decodeGzipResponse(
+        DATA_GZ_B64,
+        "application/json; charset=utf-8",
+        {
+          ...(!isUnset(DATA_ETAG) ? { ETag: DATA_ETAG } : {}),
+          "Cache-Control": "private, no-cache",
+        },
+        request
+      );
     }
 
     if (url.pathname === "/api/capabilities" && request.method === "GET") {
@@ -555,7 +582,7 @@ export default {
       );
     }
 
-    return decodeHtmlResponse();
+    return decodeHtmlResponse(request);
   },
 };
 '''

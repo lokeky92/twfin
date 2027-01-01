@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from db import get_connection, init_database
+from db import checkpoint_database, get_connection, init_database
 from seed_and_engine import seed_and_compute_all
 from phase2_to_6_engine import populate_phase2_to_phase6
 from live_api_connector import run_live_ingestion
@@ -121,6 +121,8 @@ def main():
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=多代理即時稽核失敗::{type(_e).__name__}: {_e}")
         export_standalone()
+        # 收斂 WAL 至主資料庫檔，確保 GitHub Release 單檔上傳與唯讀檢視不遺失交易
+        checkpoint_database(switch_to_delete=True)
         print_health_summary()
         sys.exit(report_ingestion_health(live_res.get("health", {}) if isinstance(live_res, dict) else {}, critical))
     elif args.probe:
@@ -128,6 +130,7 @@ def main():
         for r in res:
             print(f"[{r['status']}] {r['source_id']}: {r['message']}")
         export_standalone()
+        checkpoint_database(switch_to_delete=True)
     elif args.health_report:
         print_health_summary()
 

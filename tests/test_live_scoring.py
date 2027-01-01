@@ -287,15 +287,17 @@ class TestDatabaseIntegration(unittest.TestCase):
         conn.close()
 
     def test_reseeding_between_runs_does_not_duplicate_rows_or_hit_unique_key(self):
-        """每次排程先重灌種子列再評分；啟用版本是種子版本時，不能因此出現重複列或唯一鍵衝突 (實際遇過的漏洞)。"""
+        """排程重跑 seed_and_compute_all 不應重插重複種子列或覆蓋既有即時評分，且再跑 apply_live_scoring 維持唯一列。"""
         conn = get_connection()
         self._load_world(conn)
         version = self._version(conn)
         ls.apply_live_scoring(conn)
         conn.close()
-        seed_and_compute_all()                    # 第二次排程：種子列 (資料日 2026-11-21) 又被插入
+        seed_and_compute_all()                    # 第二次排程：不應重複插入 2026-11-21 種子列
         conn = get_connection()
-        self.assertGreater(conn.execute("SELECT COUNT(*) FROM industry_rotation_scores WHERE model_version = ?", (version,)).fetchone()[0], 14)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM industry_rotation_scores WHERE model_version = ?", (version,)).fetchone()[0], 14)
+        live_cnt = conn.execute("SELECT COUNT(*) FROM industry_rotation_scores WHERE model_version = ? AND score_source = 'live'", (version,)).fetchone()[0]
+        self.assertGreater(live_cnt, 0)
         res = ls.apply_live_scoring(conn)         # 不可丟出 IntegrityError
         self.assertTrue(res["applied"])
         per = conn.execute("SELECT industry_id, COUNT(*) c FROM industry_rotation_scores WHERE model_version = ? GROUP BY industry_id",

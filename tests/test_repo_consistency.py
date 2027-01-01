@@ -36,6 +36,12 @@ class TestCaseSensitiveFilenames(unittest.TestCase):
                and (os.path.basename(p).startswith("session-") or os.path.basename(p).startswith("etf-improve-"))]
         self.assertEqual(bad, [])
 
+    def test_deploy_workflow_triggers_on_cloudflare_changes(self):
+        wf_path = os.path.join(ROOT, ".github", "workflows", "deploy_and_update.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("cloudflare/**", text)
+
 
 if __name__ == "__main__":
     unittest.main()

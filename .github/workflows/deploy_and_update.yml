@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['backend/**', 'frontend/**', 'tests/**', 'argon_multi_agent/engine/**', 'argon_multi_agent/tests/**']
+    paths: ['backend/**', 'frontend/**', 'tests/**', 'argon_multi_agent/engine/**', 'argon_multi_agent/tests/**', 'cloudflare/**']
   schedule:
     # 每個交易日台灣時間約 16:43 (UTC 08:43) 與 20:17 (UTC 12:17) 抓取 TWSE / TPEx / MOPS 最新數據並更新網站。
     # 刻意避開整點與半點：GitHub 在 :00 / :30 最擁擠，實測 08:30 與 12:00 的排程會延遲 60~80 分鐘。

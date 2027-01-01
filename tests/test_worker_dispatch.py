@@ -426,6 +426,139 @@ console.log(JSON.stringify({
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_gzip_passthrough_and_decode_cache_avoids_repeated_work(self):
+        """Worker 必須快取 base64 解碼與解壓結果，且客戶端支援 gzip 時直接回傳 pre-compressed bytes。"""
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location("build_worker_cache", os.path.join(ROOT, "cloudflare", "build_worker.py"))
+        bw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bw)
+
+        tmp = Path(tempfile.mkdtemp(prefix="twfin_worker_cache_"))
+        try:
+            bw.DOCS_HTML = tmp / "index.html"
+            bw.DOCS_DATA = tmp / "data.json"
+            bw.DOCS_MANIFEST = tmp / "manifest.webmanifest"
+            bw.DOCS_ICON = tmp / "icon.svg"
+            bw.DOCS_HTML.write_text("<html><!-- twfin-snapshot-slot --><script>app()</script></html>", encoding="utf-8")
+            bw.DOCS_DATA.write_text('{"generated_at":"2026-12-20","cached":true}\n', encoding="utf-8")
+            bw.DOCS_MANIFEST.write_text('{"name":"TWFin"}', encoding="utf-8")
+            bw.DOCS_ICON.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+
+            worker = tmp / "worker.mjs"
+            worker.write_text(bw.render_worker_source(), encoding="utf-8")
+            driver = tmp / "driver_cache.mjs"
+            driver.write_text(r"""
+import { timingSafeEqual } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import { pathToFileURL } from 'node:url';
+if (!globalThis.crypto.subtle.timingSafeEqual) {
+  globalThis.crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
+}
+
+let atobCalls = 0;
+let gunzipCalls = 0;
+const origAtob = globalThis.atob;
+globalThis.atob = (s) => {
+  atobCalls += 1;
+  return origAtob(s);
+};
+const OrigDS = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDS extends OrigDS {
+  constructor(fmt) {
+    gunzipCalls += 1;
+    super(fmt);
+  }
+};
+
+const mod = await import(pathToFileURL(process.argv[2]).href);
+const env = { ACCESS_PASSCODE: 'p1', COOKIE_SECRET: 'c1' };
+
+// PWA 靜態檔重複請求：atob 只應各跑 1 次
+await mod.default.fetch(new Request('https://example.com/manifest.webmanifest'), env);
+await mod.default.fetch(new Request('https://example.com/manifest.webmanifest'), env);
+await mod.default.fetch(new Request('https://example.com/icon.svg'), env);
+await mod.default.fetch(new Request('https://example.com/icon.svg'), env);
+const afterPwaAtob = atobCalls;
+
+const loginRes = await mod.default.fetch(new Request('https://example.com/__auth', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ passcode: 'p1' }),
+}), env);
+const cookiePair = (loginRes.headers.get('Set-Cookie') || '').split(';')[0];
+
+// 支援 gzip：直接回傳 pre-compressed bytes，不觸發 DecompressionStream，重複請求不重跑 atob
+const gzHtml1 = await mod.default.fetch(new Request('https://example.com/', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip, br' },
+}), env);
+const gzHtml2 = await mod.default.fetch(new Request('https://example.com/', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
+}), env);
+const gzHtmlBytes1 = Buffer.from(await gzHtml1.arrayBuffer());
+const gzHtmlBytes2 = Buffer.from(await gzHtml2.arrayBuffer());
+const htmlFromGz = gunzipSync(gzHtmlBytes1).toString('utf-8');
+
+const gzData1 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
+}), env);
+const gzData2 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair, 'Accept-Encoding': 'gzip' },
+}), env);
+const dataFromGz = JSON.parse(gunzipSync(Buffer.from(await gzData1.arrayBuffer())).toString('utf-8'));
+const atobAfterGz = atobCalls;
+const gunzipAfterGz = gunzipCalls;
+
+// 不支援 gzip：首次解壓後快取，重複請求不再跑 atob 與 DecompressionStream
+const plainHtml1 = await mod.default.fetch(new Request('https://example.com/', {
+  headers: { Cookie: cookiePair },
+}), env);
+const plainHtml2 = await mod.default.fetch(new Request('https://example.com/', {
+  headers: { Cookie: cookiePair },
+}), env);
+const plainData1 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair },
+}), env);
+const plainData2 = await mod.default.fetch(new Request('https://example.com/data.json', {
+  headers: { Cookie: cookiePair },
+}), env);
+
+console.log(JSON.stringify({
+  afterPwaAtob,
+  atobAfterGz,
+  gunzipAfterGz,
+  atobFinal: atobCalls,
+  gunzipFinal: gunzipCalls,
+  gzHtmlEnc: gzHtml1.headers.get('Content-Encoding'),
+  gzHtmlVary: gzHtml1.headers.get('Vary'),
+  gzHtmlSame: gzHtmlBytes1.equals(gzHtmlBytes2),
+  htmlFromGzMatches: htmlFromGz.includes('twfin-snapshot-slot'),
+  gzDataEnc: gzData2.headers.get('Content-Encoding'),
+  dataFromGzCached: dataFromGz.cached,
+  plainHtml1Enc: plainHtml1.headers.get('Content-Encoding'),
+  plainHtmlSame: (await plainHtml1.text()) === (await plainHtml2.text()),
+  plainDataSame: JSON.stringify(await plainData1.json()) === JSON.stringify(await plainData2.json()),
+}));
+""", encoding="utf-8")
+            r = subprocess.run(["node", str(driver), str(worker)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+            self.assertEqual(out["afterPwaAtob"], 2)          # manifest + icon 各解碼 1 次
+            self.assertEqual(out["atobAfterGz"], 4)           # 加上 html + data 各 1 次
+            self.assertEqual(out["gunzipAfterGz"], 0)         # gzip passthrough 零解壓
+            self.assertEqual(out["atobFinal"], 4)             # 後續未壓縮請求也不重跑 atob
+            self.assertEqual(out["gunzipFinal"], 2)           # html + data 各僅解壓 1 次並快取
+            self.assertEqual(out["gzHtmlEnc"], "gzip")
+            self.assertEqual(out["gzHtmlVary"], "Accept-Encoding")
+            self.assertTrue(out["gzHtmlSame"])
+            self.assertTrue(out["htmlFromGzMatches"])
+            self.assertEqual(out["gzDataEnc"], "gzip")
+            self.assertTrue(out["dataFromGzCached"])
+            self.assertIsNone(out["plainHtml1Enc"])
+            self.assertTrue(out["plainHtmlSame"])
+            self.assertTrue(out["plainDataSame"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
