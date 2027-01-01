@@ -122,7 +122,17 @@ def main():
             print(f"::warning title=多代理即時稽核失敗::{type(_e).__name__}: {_e}")
         export_standalone()
         print_health_summary()
-        sys.exit(report_ingestion_health(live_res.get("health", {}) if isinstance(live_res, dict) else {}, critical))
+        all_health = dict(live_res.get("health", {}) if isinstance(live_res, dict) else {})
+        try:
+            _conn = get_connection()
+            try:
+                for _r in _conn.execute("SELECT source_key, status FROM data_source_status"):
+                    all_health.setdefault(_r["source_key"], _r["status"])
+            finally:
+                _conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(report_ingestion_health(all_health, critical))
     elif args.probe:
         res = probe_live_sources()
         for r in res:

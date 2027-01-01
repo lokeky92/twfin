@@ -150,6 +150,14 @@ class TestSevenChecks(unittest.TestCase):
         self.assertEqual(self.status(inventory={"ETF 雙軌評分": {"seed": 13}})[6], "WARNING")
         self.assertEqual(self.status(dups={"etf_daily_metrics": ["0050"], "trend_early_warnings": [], "industry_rotation_scores": []})[7], "FAIL")
 
+    def test_excluded_unratable_industry_passes_check6_while_real_seed_still_warns(self):
+        checks_ok = {c["check_no"]: c for c in las.checks_03(ev(inventory={"產業評分": {"live": 13, "excluded_unratable": 1}}))}
+        self.assertEqual(checks_ok[6]["status"], "PASS")
+        self.assertIn("excluded_unratable", checks_ok[6]["detail"])
+        checks_warn = {c["check_no"]: c for c in las.checks_03(ev(inventory={"產業評分": {"live": 12, "excluded_unratable": 1, "seed": 1}}))}
+        self.assertEqual(checks_warn[6]["status"], "WARNING")
+        self.assertIn("產業評分 1 列", checks_warn[6]["detail"])
+
     def test_fabricated_nav_is_a_failure(self):
         bad = etf("0050", live={"last_date": "2026-11-27", "history_days": 250})
         bad["nav"] = 92.3

@@ -496,8 +496,10 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
             ],
             "macro_highlights": [
                 {"metric_code": "US_10Y_YIELD", "value": 4.9},
+                {"metric_code": "US_FED_RATE_UPPER", "value": 4.25},
+                {"metric_code": "INTL_USD_BROAD", "value": 125.37},
                 {"metric_code": "INTL_VIX", "value": 20.38},
-                {"metric_code": "INTL_SOX_INDEX", "value": 10114.16, "yoy_pct": 43.1},
+                {"metric_code": "US_ETF_SMH", "value": 431.04, "change_pct": -1.4, "period": "2026-12-18", "metrics_source": "live", "is_fresh": True},
             ],
             "rebalance_alerts": [],
         }
@@ -605,6 +607,31 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
             for k, v in saved.items():
                 if v is not None:
                     os.environ[k] = v
+
+    def test_tracked_macro_codes_fix_fed_rate_and_migrate_dxy_sox_to_usd_broad_and_smh(self):
+        import paper_portfolio_data as ppd
+        import paper_portfolio_rules as ppr
+
+        self.assertIn("US_FED_RATE_UPPER", ppd.TRACKED_MACRO_CODES)
+        self.assertNotIn("US_FED_RATE", ppd.TRACKED_MACRO_CODES)
+        self.assertIn("INTL_USD_BROAD", ppd.TRACKED_MACRO_CODES)
+        self.assertNotIn("INTL_SOX_INDEX", ppd.TRACKED_MACRO_CODES)
+
+        # 即時 SMH 簡報顯示 SMH 與 FRED 廣義美元、Fed 上限，不再顯示已停更費半
+        dec_live = ppr.evaluate_rule_based_decision(self._base_brief(last_trade_date="2026-12-16"))
+        self.assertIn("美股半導體 SMH $431.04", dec_live["briefing_md"])
+        self.assertIn("FRED廣義美元(DTWEXBGS) 125.37", dec_live["briefing_md"])
+        self.assertIn("Fed上限 4.25%", dec_live["briefing_md"])
+        self.assertNotIn("費半 ", dec_live["briefing_md"])
+
+        # SMH 資料過舊時誠實標示，不當作即時依據
+        stale_brief = self._base_brief(last_trade_date="2026-12-16")
+        stale_brief["macro_highlights"][-1] = {
+            "metric_code": "US_ETF_SMH", "value": 431.04, "period": "2026-11-20", "metrics_source": "seed", "is_fresh": False
+        }
+        dec_stale = ppr.evaluate_rule_based_decision(stale_brief)
+        self.assertIn("資料過舊", dec_stale["briefing_md"])
+        self.assertNotIn("SMH $431.04", dec_stale["briefing_md"])
 
 
 if __name__ == "__main__":

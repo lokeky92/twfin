@@ -11,6 +11,7 @@
 from datetime import date
 
 from common import fmt_signed as _sg, now_iso, safe_float as _num
+from data_health import CORE_SOURCES, STALE_BUSINESS_DAYS, business_days_between, extract_http_status, parse_date
 from live_pulse import SHORT_NAMES, index_series, live_daily_flows, to_iso_date
 
 HAND_WRITTEN_STATUS = "手寫・不會自動更新（撰於 2026-11-22）"
@@ -179,14 +180,31 @@ def build_live_dq_checks(payload):
             return st
         return "WARNING"
 
-    # 1. 官方資料來源新鮮度與健康度
+    # 1. 官方與非核心資料來源新鮮度與健康度
     src_rows = prov.get("source_status") or []
     if src_rows:
+        core_rows = [s for s in src_rows if s.get("source_key") in CORE_SOURCES]
+        non_core_rows = [s for s in src_rows if s.get("source_key") not in CORE_SOURCES]
         bad_src = [s for s in src_rows if s.get("status") != "OK"]
-        st1 = "PASS" if not bad_src else ("CRITICAL_ALERT" if len(bad_src) == len(src_rows) else "WARNING")
-        bad_desc = ", ".join(f"{s.get('source_key')}={s.get('status')}" for s in bad_src[:4])
-        obs1 = f"{len(src_rows)} 個官方來源，異常 {len(bad_src)} 個" + (f"（{bad_desc}）" if bad_desc else "")
-        act1 = "全部官方來源同步正常" if not bad_src else "異常來源已安全保留前次有效資料，不以假數字填補"
+        bad_core = [s for s in core_rows if s.get("status") != "OK"]
+        all_core_failed = bool(core_rows) and len(bad_core) == len(core_rows)
+        st1 = "PASS" if not bad_src else ("CRITICAL_ALERT" if (all_core_failed or len(bad_src) == len(src_rows)) else "WARNING")
+
+        def _fmt_bad(s):
+            code = extract_http_status(s.get("message"))
+            code_tag = f" [HTTP {code}]" if code is not None else ""
+            return f"{s.get('source_key')}={s.get('status')}{code_tag}"
+
+        bad_desc = ", ".join(_fmt_bad(s) for s in bad_src[:5])
+        if len(bad_src) > 5:
+            bad_desc += f" 等 {len(bad_src)} 個"
+        scope_desc = (
+            f"共 {len(src_rows)} 個來源（核心 {len(core_rows)}／非核心 {len(non_core_rows)}）"
+            if non_core_rows
+            else f"{len(src_rows)} 個官方來源"
+        )
+        obs1 = f"{scope_desc}，異常 {len(bad_src)} 個" + (f"（{bad_desc}）" if bad_desc else "")
+        act1 = "全部核心與非核心來源同步正常" if not bad_src else "異常來源已誠實揭露並安全保留前次有效資料，不以假數字填補亦不中斷正常匯出"
     elif 1 in stat_by_no:
         c1 = stat_by_no[1]
         st1 = _map_status(c1.get("status"))
@@ -224,10 +242,11 @@ def build_live_dq_checks(payload):
         else "待同步官方總體經濟資料"
     )
 
-    # 3. 台美 ETF 行情新鮮度與欄位一致性
+    # 3. 台美 ETF 行情新鮮度與欄位一致性（含美股 13 檔 trade_date 過期告警）
     etfs = (payload.get("etf_center") or {}).get("etfs") or []
     tw_live = [e for e in etfs if e.get("listing_market") == "TW" and e.get("metrics_source") == "live"]
     us_etfs = [e for e in etfs if e.get("listing_market") == "US"]
+    us_live = [e for e in us_etfs if e.get("metrics_source") == "live"]
     stale_us = [
         e.get("etf_code")
         for e in us_etfs
@@ -236,18 +255,44 @@ def build_live_dq_checks(payload):
         or (e.get("trade_date") and e.get("as_of_date") and e.get("as_of_date") != e.get("trade_date"))
     ]
     tw_dates = sorted({str(e.get("trade_date") or "")[:10] for e in tw_live if e.get("trade_date")})
+    us_dates = sorted({str(e.get("trade_date") or "")[:10] for e in us_etfs if e.get("trade_date")})
+    tw_latest = tw_dates[-1] if tw_dates else None
+    us_latest = us_dates[-1] if us_dates else None
+    us_oldest = us_dates[0] if us_dates else None
+    us_lag_days = (
+        business_days_between(parse_date(us_oldest), parse_date(tw_latest))
+        if (tw_latest and us_oldest)
+        else 0
+    )
+    us_src_row = next((s for s in src_rows if s.get("source_key") == "us_etf_twelvedata"), None)
+    us_src_bad = bool(us_src_row and us_src_row.get("status") != "OK")
+    us_unlive = [e.get("etf_code") for e in us_etfs if e.get("metrics_source") != "live"]
+
+    sla3_reasons = []
     if stale_us:
+        sla3_reasons.append(f"美股 ETF 過時矛盾欄位（{', '.join(stale_us[:5])}）")
+    if not tw_live:
+        sla3_reasons.append("尚無台股 ETF 即時行情")
+    if us_etfs and us_unlive:
+        sla3_reasons.append(f"美股 {len(us_unlive)}/{len(us_etfs)} 檔仍為非即時種子狀態（疑似未設定 TWELVE_DATA_API_KEY）")
+    if us_etfs and tw_latest and us_oldest and us_lag_days > STALE_BUSINESS_DAYS:
+        sla3_reasons.append(f"美股 ETF 最新交易日（最舊 {us_oldest}／最新 {us_latest}）落後台股 {tw_latest} 達 {us_lag_days} 個營業日")
+    if us_src_bad:
+        sla3_reasons.append(f"Twelve Data 來源狀態 {us_src_row.get('status')}（{us_src_row.get('message') or '請檢查金鑰或配額'}）")
+
+    if sla3_reasons:
         st3 = "WARNING"
-        act3 = f"偵測到美股 ETF 存在過時矛盾欄位（{', '.join(stale_us[:5])}），須執行清理程序"
-    elif tw_live:
-        st3 = "PASS"
-        act3 = "台股 ETF 採證交所／櫃買官方行情；美股 ETF 改接 Twelve Data 正式授權 API 並已清除過時矛盾欄位"
+        act3 = "；".join(sla3_reasons)
     else:
-        st3 = "WARNING"
-        act3 = "尚無台股 ETF 即時行情，目前顯示種子參考值"
+        st3 = "PASS"
+        act3 = "台股 ETF 採證交所／櫃買官方行情；美股 ETF 採 Twelve Data 正式授權 API，交易日新鮮且無過時矛盾欄位"
     obs3 = (
         f"台股即時 {len(tw_live)} 檔（最新日 {', '.join(tw_dates) or 'N/A'}）；"
-        f"美股 {len(us_etfs)} 檔（過時矛盾欄位 {len(stale_us)} 筆）"
+        f"美股即時 {len(us_live)}/{len(us_etfs)} 檔（交易日 {us_oldest or 'N/A'}"
+        + (f"~{us_latest}" if us_latest and us_latest != us_oldest else "")
+        + f"，過時矛盾欄位 {len(stale_us)} 筆"
+        + (f"，落後台股 {us_lag_days} 個營業日" if us_etfs and tw_latest and us_oldest and us_lag_days > STALE_BUSINESS_DAYS else "")
+        + "）"
     )
 
     # 4. 最新市場單日極端波動檢核（動態依最新加權指數，絕不使用 2026-11-20 舊告警）
@@ -288,9 +333,19 @@ def build_live_dq_checks(payload):
         obs5 = "三大法人、初級申贖與存量指標已獨立隔離（double_counting_guard 生效）"
         act5 = "通過防重複計算與唯一性稽核"
 
-    # 6. 缺漏值誠實標示與不可評分產業防呆
+    # 6. 缺漏值誠實標示與不可評分產業防呆（合規防呆排除 excluded_unratable 不再誤報為手寫 seed 警告）
     inds = payload.get("industries") or []
-    unratable = [i.get("industry_id") for i in inds if i.get("total_weighted_score") is None]
+    excluded_guard = [
+        i.get("industry_id")
+        for i in inds
+        if i.get("total_weighted_score") is None and i.get("score_source") == "excluded_unratable"
+    ]
+    unexpected_unratable = [
+        i.get("industry_id")
+        for i in inds
+        if i.get("total_weighted_score") is None and i.get("score_source") != "excluded_unratable"
+    ]
+    seed_inds = [i.get("industry_id") for i in inds if i.get("score_source") == "seed"]
     c5 = stat_by_no.get(5)
     c6 = stat_by_no.get(6)
     if c5 and c5.get("status") == "FAIL":
@@ -298,16 +353,23 @@ def build_live_dq_checks(payload):
         obs6 = c5.get("detail") or "偵測到偽造缺漏欄位"
         act6 = "立即清除無官方來源之推估值，改以 NULL 誠實顯示"
     else:
-        st6 = "WARNING" if (unratable or (c6 and c6.get("status") == "WARNING")) else "PASS"
+        has_seed_or_unexpected = bool(unexpected_unratable or seed_inds or (c6 and c6.get("status") in ("WARNING", "FAIL")))
+        st6 = "WARNING" if has_seed_or_unexpected else "PASS"
         parts6 = []
         if c5 and c5.get("detail"):
             parts6.append(c5["detail"])
-        if unratable:
-            parts6.append(f"不可評分防呆攔截 {len(unratable)} 類（{', '.join(unratable)}）")
+        if excluded_guard:
+            parts6.append(f"合規防呆排除不可評分 {len(excluded_guard)} 類（{', '.join(excluded_guard)}，excluded_unratable）")
+        if unexpected_unratable:
+            parts6.append(f"未同步／手寫缺分產業 {len(unexpected_unratable)} 類（{', '.join(unexpected_unratable)}）")
         if c6 and c6.get("detail"):
             parts6.append(c6["detail"])
         obs6 = "；".join(parts6) or "缺漏欄位均誠實標示為空值"
-        act6 = "缺失資料維持 NULL 並標示來源，禁止以假數字補造或硬排入名次"
+        act6 = (
+            "缺失資料維持 NULL 並標示來源，異質混合分類已由程式即時排除不硬排名"
+            if st6 == "PASS"
+            else "尚存手寫 seed 殘留或非預期缺分列，維持 NULL 不補造並待即時同步"
+        )
 
     # 7. Point-in-Time 無未來洩漏與前瞻快照追蹤
     bt = payload.get("live_backtest") or {}
@@ -324,10 +386,10 @@ def build_live_dq_checks(payload):
         {
             "check_id": "CHK_SLA_01",
             "check_timestamp": ts,
-            "target_table_or_metric": "data_source_status (TWSE / TPEx / MOPS 官方來源)",
+            "target_table_or_metric": "data_source_status (核心 TWSE/TPEx/MOPS ＋ 非核心期交所/總經/美股來源)",
             "check_type": "FRESHNESS_SLA",
             "status": st1,
-            "expected_sla_or_bound": "所有官方 OpenAPI 來源回傳 OK 且交易日不落後超過 4 個營業日",
+            "expected_sla_or_bound": "所有核心與非核心官方／授權來源回傳 OK 且交易日不落後超過 4 個營業日",
             "observed_value": obs1,
             "action_taken": act1,
         },

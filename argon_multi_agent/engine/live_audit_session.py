@@ -266,8 +266,16 @@ def checks_03(ev):
                    "即時評分的台股 ETF 淨值與折溢價皆為空 (沒有官方來源，顯示 N/A，非偽造值)" if not fabricated
                    else f"這些即時 ETF 仍帶有淨值或折溢價 (可能是由手寫值反推)：{_lst(fabricated)}"))
     seed = {k: v.get("seed", 0) for k, v in ev["inventory"].items() if v.get("seed")}
-    checks.append((6, "手寫內容比例", "PASS" if not seed else "WARNING",
-                   "沒有手寫的列" if not seed else "仍有手寫內容：" + "；".join(f"{k} {n} 列" for k, n in seed.items())))
+    excluded_cnt = sum(v.get("excluded_unratable", 0) for v in ev["inventory"].values())
+    if not seed:
+        seed_detail = (
+            f"沒有手寫殘留列（另有 {excluded_cnt} 列合規防呆排除不評分 excluded_unratable）"
+            if excluded_cnt
+            else "沒有手寫的列"
+        )
+    else:
+        seed_detail = "仍有手寫內容：" + "；".join(f"{k} {n} 列" for k, n in seed.items())
+    checks.append((6, "手寫內容比例", "PASS" if not seed else "WARNING", seed_detail))
     dup = {k: v for k, v in ev["dups"].items() if v}
     checks.append((7, "重複與唯一性", "PASS" if not dup else "FAIL",
                    "沒有重複列" if not dup else "；".join(f"{k}：{_lst(v)}" for k, v in dup.items())))

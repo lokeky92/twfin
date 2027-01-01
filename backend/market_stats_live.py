@@ -23,6 +23,7 @@ import urllib.request
 from datetime import date
 
 from common import _SSL_CTX, _USER_AGENT, describe_error, fetch_json, logger, now_iso, safe_float as _num
+from data_health import extract_http_status, record_non_core_status
 
 URL_MARGIN = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date={d}&selectType=MS&response=json"
 URL_TAIFEX = "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
@@ -124,12 +125,15 @@ def apply_market_stats(conn=None, fetchers=None, max_backfill=MAX_BACKFILL):
                 written["futures"].append(d)
 
         # 1. 最新融資餘額 (今天的日期；非交易日或尚未公布就略過) 與回補官方逐日列中還沒有官方融資餘額的日子
+        margin_exc = None
+        latest = None
         try:
             latest = parse_margin(fj(URL_MARGIN.format(d=date.today().strftime("%Y%m%d"))))
             status["TWSE 融資餘額"] = "OK" if latest else "非交易日或尚未公布"
             if latest:
                 put(latest[0], margin=latest[1])
         except Exception as exc:  # noqa: BLE001
+            margin_exc = exc
             logger.warning("融資餘額取得失敗：%s: %s", type(exc).__name__, exc)
             status["TWSE 融資餘額"] = f"失敗：{describe_error(exc)}"
         missing = [r["release_date"] for r in cur.execute(
@@ -149,15 +153,86 @@ def apply_market_stats(conn=None, fetchers=None, max_backfill=MAX_BACKFILL):
         if missing:
             status["融資餘額回補"] = f"{filled}/{len(missing)} 日"
 
+        if margin_exc is not None:
+            record_non_core_status(
+                conn,
+                "twse_margin",
+                "ERROR",
+                http_status=extract_http_status(margin_exc),
+                message=f"融資餘額取得失敗：{describe_error(margin_exc)}，沿用前次有效資料",
+                now_str=ts,
+            )
+        elif latest:
+            extra = f"；回補 {filled}/{len(missing)} 日" if missing else ""
+            record_non_core_status(
+                conn,
+                "twse_margin",
+                "OK",
+                data_date=latest[0],
+                record_count=1 + filled,
+                http_status=200,
+                message=f"融資餘額 {latest[1]:,.1f} 億元（{latest[0]}）{extra}",
+                now_str=ts,
+            )
+        elif filled > 0:
+            latest_filled = max(written["margin"])
+            record_non_core_status(
+                conn,
+                "twse_margin",
+                "OK",
+                data_date=latest_filled,
+                record_count=filled,
+                http_status=200,
+                message=f"今日非交易日或尚未公布；已回補 {filled}/{len(missing)} 日（最新 {latest_filled}）",
+                now_str=ts,
+            )
+        else:
+            record_non_core_status(
+                conn,
+                "twse_margin",
+                "SKIPPED",
+                message="今日非交易日或尚未公布（合規略過，保留前次有效資料）",
+                now_str=ts,
+                compliant_skip=True,
+            )
+
         # 2. 外資臺股期貨未平倉 (期交所只有最新一天，不回補)
         try:
             oi = parse_foreign_oi(ftx(URL_TAIFEX))
             status["TAIFEX 外資期貨未平倉"] = "OK" if oi else "解析不到資料"
             if oi:
                 put(oi[0], futures=oi[1])
+                record_non_core_status(
+                    conn,
+                    "taifex_foreign_oi",
+                    "OK",
+                    data_date=oi[0],
+                    record_count=1,
+                    http_status=200,
+                    message=f"外資臺股期貨未平倉 {oi[1]:+,d} 口（{oi[0]}）",
+                    now_str=ts,
+                )
+            else:
+                record_non_core_status(
+                    conn,
+                    "taifex_foreign_oi",
+                    "WARNING",
+                    http_status=200,
+                    message="期交所回傳無外資臺股期貨列（休市日或欄位異動），沿用前次有效資料",
+                    now_str=ts,
+                )
         except Exception as exc:  # noqa: BLE001
+            err_txt = describe_error(exc)
             logger.warning("外資期貨未平倉取得失敗：%s: %s", type(exc).__name__, exc)
-            status["TAIFEX 外資期貨未平倉"] = f"失敗：{describe_error(exc)}"
+            status["TAIFEX 外資期貨未平倉"] = f"失敗：{err_txt}"
+            record_non_core_status(
+                conn,
+                "taifex_foreign_oi",
+                "ERROR",
+                http_status=extract_http_status(exc),
+                message=f"外資期貨未平倉取得失敗：{err_txt}，沿用前次有效資料",
+                now_str=ts,
+            )
 
         # 3. 同步到官方逐日列：沒有官方值的日子一律留空 (清掉任何手寫殘留)；對不到官方逐日列的官方值不寫
         cur.execute("""UPDATE institutional_flows SET

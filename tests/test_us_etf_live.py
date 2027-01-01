@@ -207,6 +207,12 @@ class TestApplyLiveUsEtf(unittest.TestCase):
             self.assertNotIn("11/20", smh["missing_fields_note"])
             self.assertNotIn("費半", smh["missing_fields_note"])
             self.assertEqual(smh["metrics_source"], "seed")
+
+            dss = conn.execute("SELECT status, message FROM data_source_status WHERE source_key = 'us_etf_twelvedata'").fetchone()
+            self.assertIsNotNone(dss)
+            self.assertEqual(dss["status"], "DEGRADED")
+            self.assertIn("[SKIPPED]", dss["message"])
+            self.assertIn("TWELVE_DATA_API_KEY", dss["message"])
         finally:
             conn.close()
 
@@ -226,6 +232,10 @@ class TestApplyLiveUsEtf(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIn("HTTP 429", res["status"]["TWELVE_DATA"])
             self.assertIn("HTTP 429", res["errors"][calls[0]])
+            dss = conn.execute("SELECT status, message FROM data_source_status WHERE source_key = 'us_etf_twelvedata'").fetchone()
+            self.assertIsNotNone(dss)
+            self.assertEqual(dss["status"], "FAILED")
+            self.assertIn("[ERROR] HTTP 429", dss["message"])
         finally:
             conn.close()
 
@@ -238,6 +248,11 @@ class TestApplyLiveUsEtf(unittest.TestCase):
             self.assertTrue(res["applied"])
             self.assertEqual(res["etfs"], 13)
             self.assertEqual(res["status"]["TWELVE_DATA"], "OK")
+            dss = conn.execute("SELECT status, record_count, message FROM data_source_status WHERE source_key = 'us_etf_twelvedata'").fetchone()
+            self.assertIsNotNone(dss)
+            self.assertEqual(dss["status"], "OK")
+            self.assertEqual(dss["record_count"], 13)
+            self.assertIn("HTTP 200", dss["message"])
 
             us_rows = conn.execute(
                 "SELECT m.etf_code, m.as_of_date, d.trade_date, d.bid_price, d.ask_price, d.bid_ask_spread_bps, "

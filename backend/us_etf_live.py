@@ -25,6 +25,7 @@ from datetime import date, timedelta
 import etf_dividends as edv
 import etf_live as el
 from common import describe_error, fmt_signed as _sg, logger, now_iso, safe_float as _num
+from data_health import extract_http_status, record_non_core_status
 
 US_CORE_ETFS = ("VOO", "VTI", "VT")
 SOX_METRIC_CODE = "INTL_SOX_INDEX"
@@ -329,6 +330,11 @@ def clean_stale_us_etf_fields(conn):
         if row and row["trade_date"]:
             cur.execute("UPDATE etf_master SET as_of_date = ? WHERE etf_code = ?", (row["trade_date"], code))
         cleaned += 1
+    try:
+        from macro_live import archive_retired_market_macros
+        archive_retired_market_macros(conn)
+    except Exception:  # noqa: BLE001
+        pass
     return cleaned
 
 
@@ -382,14 +388,18 @@ def apply_live_us_etf(
 
         fetched_count = 0
         fetch_failures = 0
+        skipped_cached = 0
+        latest_fetched_date = None
         status = {}
         errors = {}
+        health_record = None
 
         if fetch_enabled:
             if fetcher is None and not key:
                 msg = f"略過：未設定 {TWELVE_DATA_API_KEY_ENV}（美股 ETF 正式授權 API 金鑰未設定，不使用非官方來源）"
                 logger.warning(msg)
                 status["TWELVE_DATA"] = msg
+                health_record = ("SKIPPED", None, 0, None, f"未設定 {TWELVE_DATA_API_KEY_ENV}（合規略過，美股 13 檔 ETF 暫無法更新）", False)
             else:
                 today_str = today.isoformat()
                 done = {
@@ -401,6 +411,7 @@ def apply_live_us_etf(
                 for code in us_codes:
                     last_at = done.get((code, ym))
                     if last_at and str(last_at)[:10] >= today_str:
+                        skipped_cached += 1
                         continue
                     if requested_any and interval > 0:
                         time.sleep(interval)
@@ -439,15 +450,28 @@ def apply_live_us_etf(
                     cur.execute("INSERT OR REPLACE INTO etf_history_fetch VALUES (?,?,?,?,?)", (code, ym, "US", now, len(bars)))
                     conn.commit()
                     fetched_count += 1
+                    bar_last = bars[-1][0]
+                    if bar_last and (latest_fetched_date is None or bar_last > latest_fetched_date):
+                        latest_fetched_date = bar_last
 
+                first_err = next(iter(errors.values()), None)
+                first_http = extract_http_status(first_err) if first_err else None
                 if "TWELVE_DATA" not in status:
                     if fetch_failures and not fetched_count:
-                        first_err = next(iter(errors.values()), "未知錯誤")
-                        status["TWELVE_DATA"] = f"失敗：{first_err}"
+                        status["TWELVE_DATA"] = f"失敗：{first_err or '未知錯誤'}"
                     elif fetch_failures:
                         status["TWELVE_DATA"] = f"部分成功（成功 {fetched_count} / 失敗 {fetch_failures}）"
                     else:
                         status["TWELVE_DATA"] = "OK"
+
+                if fetch_failures and not fetched_count:
+                    health_record = ("ERROR", latest_fetched_date, 0, first_http, f"Twelve Data 擷取失敗：{first_err or '未知錯誤'}，保留既有資料", False)
+                elif fetch_failures:
+                    health_record = ("WARNING", latest_fetched_date, fetched_count, first_http, f"Twelve Data 部分成功（成功 {fetched_count} / 失敗 {fetch_failures}，首筆：{first_err}）", False)
+                elif fetched_count > 0:
+                    health_record = ("OK", latest_fetched_date, fetched_count, 200, f"Twelve Data 美股 {fetched_count}/{len(us_codes)} 檔同步完成（最新日 {latest_fetched_date or 'N/A'}）", False)
+                else:
+                    health_record = ("SKIPPED", latest_fetched_date, skipped_cached, None, f"今日已完成美股 {skipped_cached}/{len(us_codes)} 檔同步（略過重複請求）", True)
 
                 if us_div_rows:
                     cur.execute(
@@ -457,9 +481,25 @@ def apply_live_us_etf(
                     conn.commit()
         else:
             status["TWELVE_DATA"] = "略過：fetch_enabled=False"
+            health_record = ("SKIPPED", None, 0, None, "fetch_enabled=False（略過 Twelve Data 連線）", False)
 
         series = {c: el._series(cur, c) for c in us_codes}
         series = {c: s for c, s in series.items() if s}
+        latest_series_date = max((s[-1][0] for s in series.values() if s), default=None)
+        if health_record is not None:
+            h_outcome, h_date, h_cnt, h_http, h_msg, h_cskip = health_record
+            record_non_core_status(
+                conn,
+                "us_etf_twelvedata",
+                h_outcome,
+                data_date=h_date or latest_series_date,
+                record_count=h_cnt or len(series),
+                http_status=h_http,
+                message=h_msg,
+                now_str=now_iso(),
+                compliant_skip=h_cskip,
+            )
+            conn.commit()
         if not series:
             conn.commit()
             reason = status.get("TWELVE_DATA") or "無美股 ETF 歷史行情"
@@ -733,7 +773,7 @@ def apply_live_etf_reports(conn=None):
 
         macros = _latest_macro_map(
             cur,
-            ("TW_TAIEX_INDEX", USD_BROAD_METRIC_CODE, "US_10Y_YIELD", SOX_METRIC_CODE, DXY_METRIC_CODE),
+            ("TW_TAIEX_INDEX", USD_BROAD_METRIC_CODE, "US_10Y_YIELD"),
         )
         taiex_v = _num((macros.get("TW_TAIEX_INDEX") or {}).get("cleaned_value"))
         usd_broad_v = _num((macros.get(USD_BROAD_METRIC_CODE) or {}).get("cleaned_value"))

@@ -210,11 +210,18 @@ function renderGlobalEnv() {
     ]);
 
   const vix = macros.INTL_VIX;
+  const smhEtf = ((STATE && STATE.etf_center && STATE.etf_center.etfs) || []).find(e => e.etf_code === 'SMH');
+  const smhClose = smhEtf && ((smhEtf.live && smhEtf.live.last_close != null) ? smhEtf.live.last_close : smhEtf.close_price);
+  const smhDate = smhEtf && ((smhEtf.live && smhEtf.live.last_date) || smhEtf.trade_date);
+  const smhIsLive = !!(smhEtf && (smhEtf.metrics_source === 'live' || smhEtf.score_source === 'live'));
+  const smhRow = smhClose != null
+    ? line('美股半導體 ETF (SMH)', `$${num(smhClose, 2)}`, smhDate, smhIsLive)
+    : line('美股半導體 ETF (SMH)', null);
   const c2 = card('#f59e0b', '2. 美國市場狀況',
     vix && vix.cleaned_value != null ? hero(`VIX ${num(vix.cleaned_value, 1)}`, Number(vix.cleaned_value) >= 25 ? 'neg' : '') : hero('VIX 無資料'), [
       mline('VIX 恐慌指數', 'INTL_VIX', m => num(m.cleaned_value, 1)),
-      mline('費城半導體指數 (SOX)', 'INTL_SOX_INDEX', m => `${num(m.cleaned_value, 0)} 點`),
-      mline('美元指數 (DXY)', 'INTL_DXY', m => num(m.cleaned_value, 2)),
+      smhRow,
+      mline('廣義美元指數 (FRED DTWEXBGS)', 'INTL_USD_BROAD', m => num(m.cleaned_value, 2)),
       mline('聯準會利率上限', 'US_FED_RATE_UPPER', m => `${num(m.cleaned_value, 2)}%`),
     ]);
 
@@ -244,7 +251,7 @@ function renderGlobalEnv() {
     fl ? hero(`外資本月 ${signed(fl.foreignMonth, 0)} 億`, cls(fl.foreignMonth)) : hero('外資買賣超 無資料'), flowRows);
 
   const html = c1 + c2 + c3 + c4;
-  const note = `✅ 四張卡的數字都是從資料讀出來的：標「即時」的來自官方開放資料並隨每次同步更新（共 ${nLive} 項）；標「手寫」的是人工維護、不會自動更新的數值（共 ${nHand} 項，例如費半、美元指數、外銷訂單、劃撥存款，沒有免費的官方 API），看資料期間自行判斷是否過期。已移除先前手寫的市場敘事文字。`;
+  const note = `✅ 四張卡的數字都是從資料讀出來的：標「即時」的來自官方開放資料／授權 API（FRED、TWSE、Twelve Data）並隨每次同步更新（共 ${nLive} 項）；標「手寫」的是人工維護、不會自動更新的數值（共 ${nHand} 項，例如證券劃撥存款或尚未啟用金鑰的項目），請看資料期間自行判斷新鮮度。`;
   return { html, note };
 }
 

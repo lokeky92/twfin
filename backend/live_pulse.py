@@ -476,10 +476,23 @@ def _card_q6(d, flows, idx_series):
         dt, v = manual["foreign_futures_oi_contracts"]
         ctx.append(f"外資期貨未平倉 {v:,.0f} 口（{'期交所官方，臺股期貨，' if manual.get('foreign_futures_oi_contracts_official') else '人工維護，'}截至 {_md(dt)}）")
     for m in d.get("macro_latest") or []:
-        if m.get("metric_code") in ("US_10Y_YIELD", "INTL_DXY", "INTL_SOX_INDEX") and _num(m.get("cleaned_value")) is not None:
-            nm = {"US_10Y_YIELD": "美國10年期公債殖利率", "INTL_DXY": "美元指數", "INTL_SOX_INDEX": "費城半導體指數"}[m["metric_code"]]
+        if m.get("metric_code") in ("US_10Y_YIELD", "INTL_USD_BROAD") and _num(m.get("cleaned_value")) is not None:
+            nm = {"US_10Y_YIELD": "美國10年期公債殖利率", "INTL_USD_BROAD": "FRED 廣義美元指數(DTWEXBGS)"}[m["metric_code"]]
             src = "官方即時" if str(m.get("revision_version") or "").startswith("live") else "人工維護"
             ctx.append(f"{nm} {_fmt(m['cleaned_value'])}{m.get('unit') or ''}（{src}，{_e(m.get('period_covered'))}）")
+    smh = next((e for e in ((d.get("etf_center") or {}).get("etfs") or []) if isinstance(e, dict) and e.get("etf_code") == "SMH"), None)
+    if smh:
+        from data_health import STALE_BUSINESS_DAYS, business_days_between, parse_date
+        smh_live = smh.get("live") if isinstance(smh.get("live"), dict) else {}
+        smh_px = _num(smh_live.get("last_close") if smh_live.get("last_close") is not None else smh.get("close_price"))
+        smh_dt = to_iso_date(smh_live.get("last_date") or smh.get("trade_date"))
+        ref_dt = flows[-1]["date"] if flows else (mkt["to"] if mkt else None)
+        is_smh_live = smh.get("metrics_source") == "live" or smh.get("score_source") == "live"
+        lag = business_days_between(parse_date(smh_dt), parse_date(ref_dt)) if (smh_dt and ref_dt) else 0
+        if is_smh_live and smh_px is not None and lag <= STALE_BUSINESS_DAYS:
+            ctx.append(f"美股半導體 ETF (SMH) ${_fmt(smh_px)}（Twelve Data 授權，{_e(smh_dt)}）")
+        elif smh_dt:
+            ctx.append(f"美股半導體 ETF (SMH) 資料過舊或尚未更新（截至 {_e(smh_dt)}，暫不作為即時研判依據）")
 
     if not triggers:
         a, color = "🟢 即時風險訊號平靜", COLORS[0]
@@ -497,7 +510,7 @@ def _card_q6(d, flows, idx_series):
         "高本益比、融資使用率高且法人持續賣超的個股較易放大跌幅（以 Q2 的賣超產業為準）。",
         f"外資窗內合計是否回到 {FOREIGN_SELL_ALERT_BILLION:,.0f} 億以上、大盤累計跌幅是否收斂到 {MARKET_DROP_ALERT_PCT:.0f}% 以內，即視為訊號解除。",
     ]
-    basis = "資料來源：證交所 BFI82U、證交所發行量加權股價報酬指數（即時）；融資、期貨、美債、美元、費半只作背景，逐項標示來源（官方或人工維護）。"
+    basis = "資料來源：證交所 BFI82U、證交所發行量加權股價報酬指數（即時）；融資、期貨、美債、FRED 廣義美元與 SMH 半導體 ETF 只作背景，逐項標示來源（官方／授權或人工維護）。"
     return _card(5, q, a, sub, q6, basis, color)
 
 

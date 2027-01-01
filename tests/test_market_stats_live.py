@@ -187,6 +187,38 @@ class TestDatabase(unittest.TestCase):
         ms.apply_market_stats(conn, fetchers=self.fetcher({}, [], calls), max_backfill=4)
         self.assertEqual(len([c for c in calls if "twse" in c]), 1 + 4)  # 最新一次 + 最多回補 4 天
 
+    def test_records_non_core_source_status_distinguishing_holiday_skip_and_http_403(self):
+        import urllib.error
+
+        conn = self.conn()
+        conn.execute("DELETE FROM institutional_flows")
+        conn.execute("DELETE FROM data_source_status")
+        self.add(conn, "2026-11-27")
+        conn.commit()
+
+        # 1. 成功寫入 → twse_margin 與 taifex_foreign_oi 皆為 OK + HTTP 200
+        ms.apply_market_stats(
+            conn,
+            fetchers=self.fetcher({"20261127": margin_payload("20261127")}, taifex_rows(), []),
+        )
+        dss = {r["source_key"]: dict(r) for r in conn.execute("SELECT * FROM data_source_status")}
+        self.assertEqual(dss["twse_margin"]["status"], "OK")
+        self.assertIn("HTTP 200", dss["twse_margin"]["message"])
+        self.assertEqual(dss["taifex_foreign_oi"]["status"], "OK")
+        self.assertIn("HTTP 200", dss["taifex_foreign_oi"]["message"])
+
+        # 2. 休市日融資略過（合規略過維持 OK + [SKIPPED]）且期交所回 HTTP 403（真實錯誤記 FAILED + HTTP 403）
+        err_403 = urllib.error.HTTPError(ms.URL_TAIFEX, 403, "Forbidden", {}, None)
+        ms.apply_market_stats(conn, fetchers=self.fetcher({}, err_403, []))
+        dss2 = {r["source_key"]: dict(r) for r in conn.execute("SELECT * FROM data_source_status")}
+        self.assertEqual(dss2["twse_margin"]["status"], "OK")
+        self.assertIn("[SKIPPED]", dss2["twse_margin"]["message"])
+        self.assertEqual(dss2["taifex_foreign_oi"]["status"], "FAILED")
+        self.assertIn("[ERROR] HTTP 403", dss2["taifex_foreign_oi"]["message"])
+        # 失敗時仍保留上一次成功的官方日期與期貨值
+        self.assertEqual(dss2["taifex_foreign_oi"]["data_date"], "2026-11-27")
+        self.assertEqual(self.vals(conn, "2026-11-27")[1], -107503)
+
 
 if __name__ == "__main__":
     unittest.main()

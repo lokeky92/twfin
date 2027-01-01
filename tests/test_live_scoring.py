@@ -271,11 +271,13 @@ class TestDatabaseIntegration(unittest.TestCase):
             self.assertIn("代理指標", r["data_limitations"])
         # 序號大 (營收年增高、法人買超、指數強) 的產業總分較高
         self.assertGreater(rows[ids[-1]]["total_weighted_score"], rows[ids[0]]["total_weighted_score"])
-        # 異質混合分類維持不評分，不被硬排名
+        # 異質混合分類維持不評分，不被硬排名；同時由即時同步自動更新基準日與 excluded_unratable 標記
         bio = rows["IND_BIO_RETAIL"]
         self.assertEqual(bio["rotation_state"], "INSUFFICIENT_DATA")
         self.assertIsNone(bio["total_weighted_score"])
-        self.assertEqual(bio["score_source"], "seed")
+        self.assertEqual(bio["score_source"], "excluded_unratable")
+        self.assertEqual(bio["as_of_date"], "2026-11-27")
+        self.assertIn("excluded_unratable", bio["data_limitations"])
 
         first = {k: v["total_weighted_score"] for k, v in rows.items()}
         ls.apply_live_scoring(conn)
@@ -348,7 +350,7 @@ class TestDatabaseIntegration(unittest.TestCase):
         conn = get_connection()
         srcs = dict(conn.execute("SELECT industry_id, score_source FROM industry_score_history WHERE snapshot_date = '2026-11-27'").fetchall())
         conn.close()
-        self.assertEqual(srcs["IND_BIO_RETAIL"], "seed")
+        self.assertEqual(srcs["IND_BIO_RETAIL"], "excluded_unratable")
         self.assertEqual({v for k, v in srcs.items() if k != "IND_BIO_RETAIL"}, {"live"})
 
 

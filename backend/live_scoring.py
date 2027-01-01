@@ -44,6 +44,12 @@ SUB_LABELS = {"capital_flow": "資金流向", "fundamentals": "基本面", "futu
 
 LIMITATIONS = ("全部為代理指標 (無財報獲利、毛利率、資本支出或分析師預估)；百分位分數只反映相對其他產業的位置；"
                "法人金額以收盤價近似；估值為營收成長調整後的 PEG 代理指標。")
+EXCLUDED_SCORE_SOURCE = "excluded_unratable"
+EXCLUDED_GUARDRAIL_NOTE = (
+    "本分類屬異質混合產業（生技醫療／電信／觀光餐飲／零售服務），跨次產業結構差異過大，"
+    "依系統防呆原則維持不評分、不列入排名（score_source = excluded_unratable）；"
+    "由即時同步流程自動維護基準日與防呆說明，非過時手寫殘留。"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +413,47 @@ def apply_live_scoring(conn=None):
                 ind, version,
             ))
             n += cur.rowcount
+        # 異質混合分類（如 IND_BIO_RETAIL）：維持不評分防呆原則，但每次即時同步自動更新基準日與防呆說明，
+        # 並將 score_source 由 'seed' 改標為 'excluded_unratable'，區分「程式即時防呆排除」與「過時手寫殘留」。
+        for ind in sorted(excluded):
+            m = metrics.get(ind)
+            if m:
+                flow_f = f"外資 當日淨{'買超' if m['foreign_billion'] >= 0 else '賣超'} {abs(m['foreign_billion']):.1f} 億元 (收盤價近似，{as_of})"
+                flow_i = f"投信 當日淨{'買超' if m['itc_billion'] >= 0 else '賣超'} {abs(m['itc_billion']):.1f} 億元 (收盤價近似，{as_of})"
+                flow_d = f"自營商 當日淨{'買超' if m['dealer_billion'] >= 0 else '賣超'} {abs(m['dealer_billion']):.1f} 億元 (收盤價近似，{as_of})"
+                rs_20 = m["rs_pct"]
+                rev_yoy = None if m["yoy"] is None else round(m["yoy"], 2)
+                rev_mom = None if m["mom"] is None else round(m["mom"], 2)
+                obs_summary = (
+                    f"{as_of} 即時彙整 {m['companies']} 家上市櫃公司（單月營收年增 {_fmt_pct(m['yoy'])}），"
+                    "因涵蓋生技、電信、觀光與零售等異質次產業，依防呆規範不硬評分與不列入排名。"
+                )
+            else:
+                flow_f = flow_i = flow_d = f"異質混合產業防呆排除（{as_of} 同步）"
+                rs_20 = rev_yoy = rev_mom = None
+                obs_summary = f"{as_of} 即時同步防呆排除標記：異質混合分類不硬評分、不列入排名。"
+            cur.execute("""
+                UPDATE industry_rotation_scores SET
+                    as_of_date = ?, period_covered = ?, score_source = ?,
+                    rel_strength_20d = ?, rel_strength_60d = NULL,
+                    foreign_net_flow_trend = ?, itc_net_flow_trend = ?, dealer_net_flow_trend = ?,
+                    rev_yoy_pct = ?, rev_mom_pct = ?, rotation_state = 'INSUFFICIENT_DATA',
+                    transition_tag = '異質混合產業・防呆不評分',
+                    score_capital_flow = NULL, score_fundamentals = NULL, score_future_growth = NULL,
+                    score_institutional = NULL, score_valuation = NULL, total_weighted_score = NULL,
+                    short_term_momentum_score = NULL, mid_term_fundamental_score = NULL, long_term_structural_score = NULL,
+                    confidence_level = '不可評分',
+                    supporting_evidence = ?, counter_evidence = ?, invalidation_conditions = ?, data_limitations = ?
+                WHERE industry_id = ? AND model_version = ?
+            """, (
+                as_of, period, EXCLUDED_SCORE_SOURCE,
+                rs_20, flow_f, flow_i, flow_d, rev_yoy, rev_mom,
+                obs_summary,
+                "次產業基本面與估值基準完全異質（如新藥研發與電信股利模式不可混評），強行給分將誤導輪動排序。",
+                "若未來將生技醫療、電信與觀光零售拆分為獨立可比分類並補齊各自指標，即可解除防呆納入評分。",
+                f"{EXCLUDED_GUARDRAIL_NOTE}（同步基準日：{as_of}）",
+                ind, version,
+            ))
         # 預警中心：每個已評分產業由即時分數產生一則預警 (等級 + 全部說明文字)，取代手寫的種子預警。
         # 種子預警每次排程都會被重灌，所以這裡先刪掉該產業的舊預警 (手寫或上次產生的) 再寫入新的。
         from live_warnings import build_warning
