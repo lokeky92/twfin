@@ -199,8 +199,9 @@ function renderEightVitalCards() {
   const giro = mVal('TW_SEC_GIRO_BAL');
   const us10y = mVal('US_10Y_YIELD');
   const fedU = mVal('US_FED_RATE_UPPER');
-  const dxy = mVal('INTL_DXY');
-  const sox = mVal('INTL_SOX_INDEX');
+  const usdBroad = mVal('INTL_USD_BROAD');
+  const smhEtf = ((STATE.etf_center && STATE.etf_center.etfs) || []).find(e => e.etf_code === 'SMH');
+  const smhLive = smhEtf && smhEtf.metrics_source === 'live' && smhEtf.close_price != null;
   const usdtwd = mVal('TW_USD_TWD');
   const mort = mVal('TW_FIVE_BANK_MORTGAGE');
   const expOrd = mVal('TW_EXPORT_ORDERS');
@@ -281,13 +282,13 @@ function renderEightVitalCards() {
       tagColor: isForeignIn ? "#34d399" : "#fb7185",
       mainNum: foreignM != null ? `月${foreignM >= 0 ? '買' : '賣'}超 ${fmtN(Math.abs(foreignM), 0)}億` : `5日${foreign5d >= 0 ? '買' : '賣'}超 ${fmtN(Math.abs(foreign5d), 0)}億`,
       subNum: `外匯存底 ${fxRes != null ? fmtN(fxRes, 0) + '億美元' : 'N/A'} ｜ 期貨 ${futuresOi != null ? (futuresOi > 0 ? '+' : '') + futuresOi.toLocaleString('zh-TW') + '口' : 'N/A'}`,
-      plain: `最新近 5 個交易日外資現貨累計 ${fmtS(foreign5d, 1, ' 億元')}；新台幣 ${usdtwd != null ? fmtN(usdtwd, 3) : 'N/A'}、DXY ${dxy != null ? fmtN(dxy, 2) : 'N/A'}。`,
-      obsType: "即時官方統計 (TWSE / TAIFEX / 央行)",
+      plain: `最新近 5 個交易日外資現貨累計 ${fmtS(foreign5d, 1, ' 億元')}；新台幣 ${usdtwd != null ? fmtN(usdtwd, 3) : 'N/A'}、FRED 廣義美元(DTWEXBGS) ${usdBroad != null ? fmtN(usdBroad, 2) : 'N/A'}。`,
+      obsType: "即時官方統計 (TWSE / TAIFEX / 央行 / FRED)",
       period: `${latestDate || '—'} ｜ 外匯存底 ${mPer('TW_FX_RESERVES') || '—'}`,
       spark: foreignSpark.length >= 2 ? foreignSpark : [0, 0],
       q6: [
         `截至 ${latestDate || '最新交易日'}，最新月累計外資現貨 ${fmtS(foreignM, 1, ' 億元')}、近 5 日 ${fmtS(foreign5d, 1, ' 億元')}；外資台指期未平倉淨口數 ${futuresOi != null ? futuresOi.toLocaleString('zh-TW') + ' 口' : 'N/A'}；外匯存底 ${fxRes != null ? fmtN(fxRes, 2) + ' 億美元' : 'N/A'}。`,
-        `外資流向高度連動美債 10Y 殖利率（${us10y != null ? fmtN(us10y, 2) + '%' : 'N/A'}）、美元指數 DXY（${dxy != null ? fmtN(dxy, 2) : 'N/A'}）與費半指數（${sox != null ? fmtN(sox, 0) : 'N/A'}）。`,
+        `外資流向高度連動美債 10Y 殖利率（${us10y != null ? fmtN(us10y, 2) + '%' : 'N/A'}）、FRED 廣義美元指數 DTWEXBGS（${usdBroad != null ? fmtN(usdBroad, 2) : 'N/A'}）與美股半導體 ETF SMH（${smhLive ? '$' + fmtN(smhEtf.close_price, 2) : '資料待更新'}）。`,
         `【防重複計算】外資現貨買賣超與跨境淨匯出不可直接相加；未匯出前僅屬部位調整。`,
         `外資連續回補之大型半導體與 AI 權值股。`,
         `外資高持股比重且估值偏高之個股在利率急升時易受調節。`,

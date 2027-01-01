@@ -1039,12 +1039,12 @@ out.sec2 = el('etfSec2DecisionSummary').innerHTML; out.sec2note = el('etfSec2Not
 out.sec1note = el('etfSec1Note').textContent; out.sec4note = el('etfSec4Note').textContent;
 out.sec1empty = el('etfSec1GlobalEnv').innerHTML;
 // 第一區：有資料時全部從 STATE 讀，即時／手寫分開標示
-run(`STATE = { etf_center: { etfs: __etfs },
+run(`STATE = { etf_center: { etfs: __etfs.filter(e => e.etf_code !== 'SMH').concat([{ etf_code: 'SMH', listing_market: 'US', close_price: 431.04, trade_date: '2026-11-20', metrics_source: 'seed', score_source: 'seed' }]) },
   macro_latest: [
     { metric_code: 'TW_NDC_SCORE', cleaned_value: 40, period_covered: '2026-10', revision_version: 'live (官方開放資料)' },
     { metric_code: 'US_10Y_YIELD', cleaned_value: 4.85, period_covered: '2026-11-25', revision_version: 'live (官方開放資料)' },
     { metric_code: 'INTL_VIX', cleaned_value: 26.8, period_covered: '2026-11-26', revision_version: 'live (官方開放資料)' },
-    { metric_code: 'INTL_SOX_INDEX', cleaned_value: 8415, period_covered: '2026-11-20', revision_version: 'v1.0' },
+    { metric_code: 'INTL_USD_BROAD', cleaned_value: 125.37, period_covered: '2026-11-25', revision_version: 'live (官方開放資料)' },
     { metric_code: 'TW_MOPS_TOTAL_REV', cleaned_value: 6.8635, yoy_pct: 45.49, period_covered: '2026-10', revision_version: 'live (官方開放資料)' } ],
   institutional_flows: [
     { period_type: 'DAILY', text_source: 'live', release_date: '2026-11-26', foreign_net_billion: -100, total_3insti_billion: -80 },
@@ -1147,9 +1147,11 @@ class TestEtfChartsExecute(unittest.TestCase):
         self.assertNotIn("0050 吸金", h)
         self.assertIn("-396", h)                                         # 外資本月累計 = -100 + -296.28，不含 10 月與非逐日列
         self.assertNotIn("+5,000", h)
-        # 費半是手寫數值 → 標手寫；其餘為即時
-        sox = h[h.index("費城半導體指數"):]
-        self.assertIn("手寫", sox[:sox.index("</tr>")])
+        # SMH 是手寫／待更新數值 → 標手寫；廣義美元與 VIX 為即時
+        smh = h[h.index("美股半導體 ETF (SMH)"):]
+        self.assertIn("手寫", smh[:smh.index("</tr>")])
+        usd = h[h.index("廣義美元指數 (FRED DTWEXBGS)"):]
+        self.assertIn("即時", usd[:usd.index("</tr>")])
         vix = h[h.index("VIX 恐慌指數"):]
         self.assertIn("即時", vix[:vix.index("</tr>")])
         self.assertIn("即時", self.o["sec1note2"])

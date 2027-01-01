@@ -121,10 +121,20 @@ def main():
         except Exception as _e:  # noqa: BLE001
             print(f"::warning title=多代理即時稽核失敗::{type(_e).__name__}: {_e}")
         export_standalone()
-        # 收斂 WAL 至主資料庫檔，確保 GitHub Release 單檔上傳與唯讀檢視不遺失交易
-        checkpoint_database(switch_to_delete=True)
         print_health_summary()
-        sys.exit(report_ingestion_health(live_res.get("health", {}) if isinstance(live_res, dict) else {}, critical))
+        all_health = dict(live_res.get("health", {}) if isinstance(live_res, dict) else {})
+        try:
+            _conn = get_connection()
+            try:
+                for _r in _conn.execute("SELECT source_key, status FROM data_source_status"):
+                    all_health.setdefault(_r["source_key"], _r["status"])
+            finally:
+                _conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # 收斂 WAL 至主資料庫檔，務必放在最後一次 get_connection() 之後，確保 GitHub Release 單檔上傳與唯讀檢視不遺失交易
+        checkpoint_database(switch_to_delete=True)
+        sys.exit(report_ingestion_health(all_health, critical))
     elif args.probe:
         res = probe_live_sources()
         for r in res:

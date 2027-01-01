@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import now_tw  # noqa: E402
+from data_health import STALE_BUSINESS_DAYS, business_days_between, parse_date  # noqa: E402
 from db import get_connection  # noqa: E402
 from live_pulse import to_iso_date  # noqa: E402
 
@@ -22,13 +23,15 @@ CORE_UNIVERSE = ("0050", "006208", "0052", "2330", "0056", "00878", "00919", "00
 CORE_STOCK_CODES = ("2330", "2454", "2317", "2308")
 TRACKED_MACRO_CODES = (
     "US_10Y_YIELD",
-    "US_FED_RATE",
+    "US_FED_RATE_UPPER",
     "INTL_VIX",
-    "INTL_SOX_INDEX",
+    "INTL_USD_BROAD",
     "TW_USD_TWD",
     "TW_NDC_SCORE",
     "TW_TAIEX_INDEX",
 )
+US_SEMI_PROXY_CODE = "SMH"
+US_SEMI_METRIC_CODE = "US_ETF_SMH"
 
 
 def _safe_query(conn, sql, params=()):
@@ -164,10 +167,10 @@ def _collect_from_sqlite(conn):
     for r in _safe_query(
         conn,
         f"""
-        SELECT m.metric_code, d.metric_name, m.period_covered, m.cleaned_value, m.yoy_pct, d.unit
+        SELECT m.metric_code, d.metric_name, m.period_covered, m.cleaned_value, m.yoy_pct, d.unit, m.revision_version
         FROM macro_observations m JOIN data_dictionary d ON m.metric_code = d.metric_code
         WHERE m.metric_code IN ({','.join('?' * len(TRACKED_MACRO_CODES))})
-        ORDER BY m.period_covered DESC
+        ORDER BY m.period_covered DESC, CASE WHEN m.revision_version LIKE 'live%' THEN 0 ELSE 1 END
         """,
         TRACKED_MACRO_CODES,
     ):
@@ -176,6 +179,33 @@ def _collect_from_sqlite(conn):
             macro_map[mc] = {
                 "metric_code": mc, "name": r["metric_name"], "period": r["period_covered"],
                 "value": r["cleaned_value"], "yoy_pct": r["yoy_pct"], "unit": r["unit"],
+            }
+
+    # 合法授權美股半導體 ETF 代理指標 (SMH，取代已斷源之 INTL_SOX_INDEX)
+    smh_rows = _safe_query(
+        conn,
+        """
+        SELECT d.trade_date, d.close_price, d.change_pct, d.return_price_only_1y_pct, d.metrics_source, s.score_source
+        FROM etf_daily_metrics d
+        LEFT JOIN etf_dual_scores s ON d.etf_code = s.etf_code
+        WHERE d.etf_code = ?
+        LIMIT 1
+        """,
+        (US_SEMI_PROXY_CODE,),
+    )
+    if smh_rows:
+        sr = smh_rows[0]
+        smh_dt = to_iso_date(sr.get("trade_date"))
+        if sr.get("close_price") is not None:
+            macro_map[US_SEMI_METRIC_CODE] = {
+                "metric_code": US_SEMI_METRIC_CODE,
+                "name": "美股半導體 ETF (SMH)",
+                "period": smh_dt or "",
+                "value": float(sr["close_price"]),
+                "change_pct": sr.get("change_pct"),
+                "yoy_pct": sr.get("return_price_only_1y_pct"),
+                "unit": "USD",
+                "metrics_source": sr.get("metrics_source") or sr.get("score_source") or "seed",
             }
 
     return {
@@ -262,6 +292,25 @@ def _merge_from_data_json(bucket, data_json_path):
                     "value": m.get("cleaned_value"), "yoy_pct": m.get("yoy_pct"), "unit": m.get("unit"),
                 }
 
+    for e in (dj.get("etf_center") or {}).get("etfs") or []:
+        if e.get("etf_code") == US_SEMI_PROXY_CODE:
+            live = e.get("live") or {}
+            dt = to_iso_date(live.get("last_date") or e.get("trade_date"))
+            px = live.get("last_close") if live.get("last_close") is not None else e.get("close_price")
+            cur_dt = str((macro_map.get(US_SEMI_METRIC_CODE) or {}).get("period") or "")
+            if dt and px is not None and (US_SEMI_METRIC_CODE not in macro_map or dt > cur_dt):
+                macro_map[US_SEMI_METRIC_CODE] = {
+                    "metric_code": US_SEMI_METRIC_CODE,
+                    "name": "美股半導體 ETF (SMH)",
+                    "period": dt,
+                    "value": float(px),
+                    "change_pct": live.get("change_pct") if live.get("change_pct") is not None else e.get("change_pct"),
+                    "yoy_pct": live.get("ret_1y") if live.get("ret_1y") is not None else e.get("return_price_only_1y_pct"),
+                    "unit": "USD",
+                    "metrics_source": e.get("metrics_source") or e.get("score_source") or "seed",
+                }
+            break
+
 
 def collect_market_snapshot(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, core_universe=CORE_UNIVERSE):
     """從 SQLite 與 docs/data.json 雙軌彙整最新台股模擬投組所需的完整市場快照。"""
@@ -277,6 +326,12 @@ def collect_market_snapshot(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, co
     _merge_from_data_json(bucket, data_json_path)
     dates_seen = bucket["dates_seen"]
     as_of_date = max(dates_seen) if dates_seen else now_tw().date().isoformat()
+    smh_entry = bucket["macro_map"].get(US_SEMI_METRIC_CODE)
+    if smh_entry:
+        smh_dt = to_iso_date(smh_entry.get("period"))
+        lag = business_days_between(parse_date(smh_dt), parse_date(as_of_date)) if smh_dt else 999
+        smh_entry["is_fresh"] = (smh_entry.get("metrics_source") == "live") and (lag <= STALE_BUSINESS_DAYS)
+        smh_entry["lag_business_days"] = lag if smh_dt else None
     core_list = [bucket["tracked_assets"][c] for c in core_universe if c in bucket["tracked_assets"]]
 
     return {

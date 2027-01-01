@@ -141,7 +141,7 @@ def apply_live_asset_flows(conn=None):
         fx_res = _val(macros, "TW_FX_RESERVES")
         us10y = _val(macros, "US_10Y_YIELD")
         fed_u = _val(macros, "US_FED_RATE_UPPER")
-        dxy = _val(macros, "INTL_DXY")
+        usd_broad = _val(macros, "INTL_USD_BROAD")
         usdtwd = _val(macros, "TW_USD_TWD")
         mort = _val(macros, "TW_FIVE_BANK_MORTGAGE")
         mort_prev = _val(macros, "TW_FIVE_BANK_MORTGAGE", "prev_value")
@@ -188,8 +188,8 @@ def apply_live_asset_flows(conn=None):
         if futures_oi is not None:
             f3_scope_parts.append(f"台指期未平倉 {futures_oi:+,d} 口")
         f3_note_parts = []
-        if dxy is not None:
-            f3_note_parts.append(f"DXY {dxy:.2f}")
+        if usd_broad is not None:
+            f3_note_parts.append(f"FRED廣義美元(DTWEXBGS) {usd_broad:.2f}")
         if us10y is not None:
             f3_note_parts.append(f"美債10Y {us10y:.2f}%")
         if usdtwd is not None:

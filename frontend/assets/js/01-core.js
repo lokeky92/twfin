@@ -169,7 +169,13 @@ function renderFreshnessPanel() {
   }
   const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const rows = (p.source_status || []).map(x => {
-    const [label, color] = SOURCE_STATUS_LABEL[x.status] || [x.status, '#9aabc6'];
+    let [label, color] = SOURCE_STATUS_LABEL[x.status] || [x.status, '#9aabc6'];
+    const msgStr = String(x.message || '');
+    if (x.status === 'DEGRADED' && msgStr.startsWith('[SKIPPED]')) {
+      label = '略過／待設定';
+    } else if (x.status === 'DEGRADED' && msgStr.startsWith('[WARNING]')) {
+      label = '降級警示';
+    }
     return `<tr>
       <td style="padding:3px 10px 3px 0;">${esc(x.label)}</td>
       <td style="padding:3px 10px 3px 0; color:${color}; font-weight:600;">${esc(label)}</td>

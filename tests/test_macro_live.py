@@ -131,6 +131,16 @@ def fetchers(fail=()):
                     raise ConnectionError("down")
                 return payload
         if "fred" in url:
+            if "DEXTAUS" in url:
+                if "DEXTAUS" in fail:
+                    raise ConnectionError("dextaus down")
+                return {
+                    "observations": [
+                        {"date": "2026-10-30", "value": "32.510"},
+                        {"date": "2026-11-25", "value": "32.780"},
+                        {"date": "2026-11-26", "value": "32.815"},
+                    ]
+                }
             return {"observations": [{"date": "2026-11-25", "value": "4.30"}, {"date": "2026-11-26", "value": "4.35"}]}
         raise AssertionError(url)
 
@@ -172,7 +182,34 @@ class TestGather(unittest.TestCase):
         specs, status = ml.gather("SECRETKEY", **fetchers())
         self.assertEqual({"US_10Y_YIELD", "US_FED_RATE_UPPER", "INTL_VIX", "INTL_USD_BROAD"} - set(specs), set())
         self.assertEqual(specs["US_10Y_YIELD"]["rows"][-1]["raw"], 4.35)
+        self.assertEqual(status["FRED DEXTAUS"], "OK")
+        # TW_USD_TWD：10-30 維持央行收盤基準 32.478，較新營業日 11-25/11-26 由 FRED DEXTAUS 補齊
+        fx_by_d = {r["period"]: r for r in specs["TW_USD_TWD"]["rows"]}
+        self.assertEqual(fx_by_d["2026-10-30"]["raw"], 32.478)
+        self.assertEqual(fx_by_d["2026-10-30"]["revision_version"], ml.REVISION)
+        self.assertIn("央行 BP01D01", fx_by_d["2026-10-30"]["note"])
+        self.assertEqual(fx_by_d["2026-11-26"]["raw"], 32.815)
+        self.assertEqual(fx_by_d["2026-11-26"]["revision_version"], ml.FRED_FX_REVISION)
+        self.assertIn("紐約中午買入價", fx_by_d["2026-11-26"]["note"])
         self.assertNotIn("SECRETKEY", str(status))
+
+    def test_fred_dextaus_failure_falls_back_to_cbc_safely(self):
+        specs, status = ml.gather("SECRETKEY", **fetchers(fail=("DEXTAUS",)))
+        self.assertIn("失敗", status["FRED DEXTAUS"])
+        self.assertIn("降級", status["FRED DEXTAUS"])
+        self.assertNotIn("SECRETKEY", str(status))
+        fx_rows = specs["TW_USD_TWD"]["rows"]
+        self.assertEqual(fx_rows[-1]["period"], "2026-10-30")
+        self.assertEqual(fx_rows[-1]["raw"], 32.478)
+        self.assertEqual(fx_rows[-1]["revision_version"], ml.REVISION)
+
+    def test_merge_usd_twd_points_prefers_cbc_and_appends_newer_fred(self):
+        pts, srcs = ml.merge_usd_twd_points(
+            [("2026-10-29", 32.49), ("2026-10-30", 32.478)],
+            [("2026-10-30", 32.51), ("2026-11-02", 32.60)],
+        )
+        self.assertEqual(pts, [("2026-10-29", 32.49), ("2026-10-30", 32.478), ("2026-11-02", 32.60)])
+        self.assertEqual(srcs, {"2026-10-29": "cbc", "2026-10-30": "cbc", "2026-11-02": "fred"})
 
     def test_moea_failure_is_recorded_without_touching_other_sources(self):
         specs, status = ml.gather(None, **fetchers(fail=("MOEA",)))
@@ -279,6 +316,57 @@ class TestApply(unittest.TestCase):
         ml.apply_live_macro(self.conn, fetchers=fetchers())
         r = [x for x in self.rows("TW_M1B_M2_SPREAD") if x["revision_version"].startswith("live")][-1]
         self.assertEqual(r["observation_type"], "PROXY_INDICATOR")
+
+    def test_apply_writes_fred_dextaus_complement_and_archives_retired_macros_and_records_health(self):
+        import urllib.error
+
+        # 植入舊的 live (公開日線行情) INTL_DXY / INTL_SOX_INDEX 列，驗證會被改標為歷史封存
+        for code, val in (("INTL_DXY", 107.447), ("INTL_SOX_INDEX", 9339.92)):
+            self.conn.execute(
+                """INSERT OR REPLACE INTO macro_observations
+                   (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value,
+                    quality_grade, observation_type, revision_version, notes)
+                   VALUES (?, '2026-12-31', '2026-12-31', '2026-12-31T20:00:00+08:00', ?, ?, 'C', 'DIRECT_STAT',
+                           'live (公開日線行情)', '舊日線行情')""",
+                (code, val, val),
+            )
+        self.conn.commit()
+
+        base_f = fetchers()
+
+        def fb_moea_403(url):
+            if "moea" in url:
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return base_f["fetch_bytes_fn"](url)
+
+        os.environ["FRED_API_KEY"] = "SECRET_TEST_KEY"
+        try:
+            res = ml.apply_live_macro(self.conn, fetchers={"fetch_json_fn": base_f["fetch_json_fn"], "fetch_bytes_fn": fb_moea_403})
+        finally:
+            del os.environ["FRED_API_KEY"]
+
+        self.assertGreaterEqual(res["archived_retired"], 2)
+        for code in ("INTL_DXY", "INTL_SOX_INDEX"):
+            revs = [r["revision_version"] for r in self.rows(code)]
+            self.assertFalse(any(str(v).startswith("live") for v in revs), f"{code} 不可再標為 live")
+            self.assertIn(ml.ARCHIVED_REVISION, revs)
+
+        # TW_USD_TWD 同時包含 CBC 與較新的 FRED DEXTAUS，且無重複日期
+        fx_rows = self.rows("TW_USD_TWD")
+        periods = [r["period_covered"] for r in fx_rows]
+        self.assertEqual(len(periods), len(set(periods)))
+        by_p = {r["period_covered"]: r for r in fx_rows}
+        self.assertEqual(by_p["2026-10-30"]["revision_version"], ml.REVISION)
+        self.assertEqual(by_p["2026-11-26"]["revision_version"], ml.FRED_FX_REVISION)
+        self.assertEqual(by_p["2026-11-26"]["raw_value"], 32.815)
+
+        # data_source_status 已寫入央行/MOEA/NDC/MOF/FRED(含 DEXTAUS)，且 MOEA HTTP 403 如實記為 FAILED
+        dss = {r["source_key"]: dict(r) for r in self.conn.execute("SELECT * FROM data_source_status")}
+        self.assertEqual(dss["macro_cbc_bp01d01"]["status"], "OK")
+        self.assertEqual(dss["macro_fred_dextaus"]["status"], "OK")
+        self.assertEqual(dss["macro_moea_orders"]["status"], "FAILED")
+        self.assertIn("HTTP 403", dss["macro_moea_orders"]["message"])
+        self.assertNotIn("SECRET_TEST_KEY", str(dss))
 
 
 if __name__ == "__main__":

@@ -19,9 +19,24 @@ def flow_row(d, frg):
             "foreign_net_billion": frg, "itc_net_billion": 0.0, "dealer_prop_billion": 0.0, "dealer_hedge_billion": 0.0, "total_3insti_billion": frg}
 
 
-def dash(macros, frgs=()):
-    return {"macro_latest": macros,
-            "institutional_flows": [flow_row(f"2026-11-{20 + i:02d}", v) for i, v in enumerate(frgs)]}
+def dash(macros, frgs=(), etfs=()):
+    d = {"macro_latest": macros,
+         "institutional_flows": [flow_row(f"2026-11-{20 + i:02d}", v) for i, v in enumerate(frgs)]}
+    if etfs:
+        d["etf_center"] = {"etfs": list(etfs)}
+    return d
+
+
+def smh_etf(trade_date="2026-11-24", vs_ma60=2.5, metrics_source="live", close_price=430.0):
+    return {
+        "etf_code": "SMH",
+        "listing_market": "US",
+        "trade_date": trade_date,
+        "close_price": close_price,
+        "metrics_source": metrics_source,
+        "score_source": metrics_source,
+        "live": {"last_date": trade_date, "last_close": close_price, "vs_ma60_pct": vs_ma60},
+    }
 
 
 def cond(r, cid):
@@ -39,19 +54,65 @@ class TestJudge(unittest.TestCase):
 
 
 class TestMonitor(unittest.TestCase):
-    def test_thresholds_and_sources(self):
-        r = sm.compute_scenario_monitor(dash([macro("US_10Y_YIELD", 4.4, live=True), macro("INTL_DXY", 103.5, live=False), macro("TW_NDC_SCORE", 40, live=True)]))
+    def test_thresholds_and_sources_use_usd_broad_and_smh(self):
+        r = sm.compute_scenario_monitor(
+            dash(
+                [
+                    macro("US_10Y_YIELD", 4.4, live=True),
+                    macro("INTL_USD_BROAD", 124.0, live=True, unit="點(2006-01=100)"),
+                    macro("TW_NDC_SCORE", 40, live=True),
+                ],
+                frgs=[10, 20, 30, 40, 50],
+                etfs=[smh_etf(trade_date="2026-11-24", vs_ma60=1.8, metrics_source="live")],
+            )
+        )
         c = cond(r, "bull_us10y")
         self.assertTrue(c["met"])
         self.assertEqual(c["source"], "live")
-        self.assertIs(cond(r, "base_dxy")["met"], True)
-        self.assertEqual(cond(r, "base_dxy")["source"], "seed")                # 手寫數值照算但標示
-        self.assertIs(cond(r, "bull_dxy")["met"], False)
+        self.assertIs(cond(r, "base_usd_broad")["met"], True)
+        self.assertEqual(cond(r, "base_usd_broad")["source"], "live")
+        self.assertIs(cond(r, "bull_usd_broad")["met"], False)
+        self.assertIs(cond(r, "bear_usd_broad")["met"], False)
+        self.assertIs(cond(r, "bull_smh")["met"], True)
+        self.assertEqual(cond(r, "bull_smh")["source"], "live")
+        self.assertIs(cond(r, "bear_smh")["met"], False)
         self.assertIs(cond(r, "base_ndc")["met"], True)
+
+    def test_smh_stale_or_seed_is_not_misjudged(self):
+        # 1. SMH 落後台股 > 4 個營業日 → 不誤判（met=None, source=None）
+        r_stale = sm.compute_scenario_monitor(
+            dash(
+                [macro("TW_TAIEX_INDEX", 39000, live=True, period="2026-12-31", unit="點")],
+                etfs=[smh_etf(trade_date="2026-12-10", vs_ma60=-12.0, metrics_source="live")],
+            )
+        )
+        self.assertIsNone(cond(r_stale, "bull_smh")["met"])
+        self.assertIsNone(cond(r_stale, "bull_smh")["source"])
+        self.assertIn("資料過舊", cond(r_stale, "bull_smh")["as_of"])
+        self.assertIsNone(cond(r_stale, "bear_smh")["met"])
+
+        # 2. SMH 仍為 seed（尚未接入授權即時行情）→ 不誤判
+        r_seed = sm.compute_scenario_monitor(
+            dash(
+                [macro("TW_TAIEX_INDEX", 39000, live=True, period="2026-12-31", unit="點")],
+                etfs=[smh_etf(trade_date="2026-12-31", vs_ma60=5.0, metrics_source="seed")],
+            )
+        )
+        self.assertIsNone(cond(r_seed, "bull_smh")["met"])
+        self.assertIsNone(cond(r_seed, "bull_smh")["source"])
+        self.assertIn("尚未更新", cond(r_seed, "bull_smh")["as_of"])
+
+    def test_retired_dxy_and_sox_never_counted_as_live(self):
+        self.assertFalse(sm._is_live(macro("INTL_DXY", 107.0, live=True)))
+        self.assertFalse(sm._is_live(macro("INTL_SOX_INDEX", 9300.0, live=True)))
+        codes = {row[4] for row in sm.SCENARIO_CONDITIONS}
+        self.assertNotIn("INTL_DXY", codes)
+        self.assertNotIn("INTL_SOX_INDEX", codes)
+        self.assertIn("INTL_USD_BROAD", codes)
 
     def test_missing_data_is_none_not_guessed(self):
         r = sm.compute_scenario_monitor(dash([]))
-        for cid in ("bull_sox", "bear_sox", "bull_us10y", "base_taiex"):
+        for cid in ("bull_smh", "bear_smh", "bull_us10y", "base_taiex"):
             c = cond(r, cid)
             self.assertIsNone(c["met"])
             self.assertIsNone(c["source"])
@@ -84,13 +145,13 @@ class TestMonitor(unittest.TestCase):
         self.assertIsNone(cond(r, "bear_sell")["met"])                          # 資料太少不判定
 
     def test_summary_separates_live_and_seed_and_has_no_probability(self):
-        r = sm.compute_scenario_monitor(dash([macro("US_10Y_YIELD", 4.4, live=True), macro("INTL_DXY", 101, live=False), macro("TW_USD_TWD", 32.0, live=True)]))
+        r = sm.compute_scenario_monitor(dash([macro("US_10Y_YIELD", 4.4, live=True), macro("INTL_USD_BROAD", 120.0, live=False), macro("TW_USD_TWD", 32.0, live=True)]))
         s = r["summary"]["BULL"]
         self.assertEqual((s["live_met"], s["live_known"], s["seed_met"], s["seed_known"]), (2, 2, 1, 1))
         self.assertEqual(s["triggers_total"], 5)
         flat = str(r)
         for banned in ("probability", "機率：", "%)"):
-            self.assertNotIn(banned, flat.replace("年增率 ≥", ""))
+            self.assertNotIn(banned, flat.replace("年增率 ≥", "").replace("60MA ≥ 0%", "").replace("60MA < -5%", ""))
 
     def test_every_condition_has_a_source_citation(self):
         for row in sm.SCENARIO_CONDITIONS:

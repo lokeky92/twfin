@@ -39,6 +39,17 @@ class TestLiveAssetFlows(unittest.TestCase):
                    VALUES ('TW_EXPORT_ORDERS', '2026-11', '2026-12-20', '2026-12-23T12:00:00+08:00', 1310.5, 1310.5, 1238.2, 5.8, 62.4, 'A', 'DIRECT_STAT', 'live (官方開放資料)', 'test')"""
             )
             conn.execute(
+                """INSERT OR IGNORE INTO data_dictionary
+                   (metric_code, metric_name, module_id, source_id, observation_type, unit, currency,
+                    seasonal_adjustment, statistical_scope, calculation_method, missing_value_policy)
+                   VALUES ('INTL_USD_BROAD', '廣義美元指數', 'M03', 'SRC_FED_UST', 'DIRECT_STAT', '點(2006-01=100)', 'USD', 'NSA', 'FRED DTWEXBGS', 'FRED', 'MARK_MISSING_NO_IMPUTE')"""
+            )
+            conn.execute(
+                """INSERT INTO macro_observations
+                   (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value, prev_value, mom_pct, yoy_pct, quality_grade, observation_type, revision_version, notes)
+                   VALUES ('INTL_USD_BROAD', '2026-12-21', '2026-12-21', '2026-12-23T12:00:00+08:00', 125.37, 125.37, 124.80, 0.46, NULL, 'A', 'DIRECT_STAT', 'live (官方開放資料)', 'test')"""
+            )
+            conn.execute(
                 """INSERT INTO macro_observations
                    (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value, prev_value, mom_pct, yoy_pct, quality_grade, observation_type, revision_version, notes)
                    VALUES ('US_10Y_YIELD', '2026-12-21', '2026-12-21', '2026-12-23T12:00:00+08:00', 5.02, 5.02, 4.98, 0.04, NULL, 'A', 'DIRECT_STAT', 'live (官方開放資料)', 'test')"""
@@ -67,6 +78,8 @@ class TestLiveAssetFlows(unittest.TestCase):
             self.assertEqual(set(rows.keys()), {"FLOW_01", "FLOW_02", "FLOW_03", "FLOW_04", "FLOW_05", "FLOW_06"})
             self.assertEqual(rows["FLOW_03"]["flow_direction"], "CONFIRMED_INFLOW")
             self.assertAlmostEqual(rows["FLOW_03"]["net_flow_value"], 280.5, places=1)
+            self.assertIn("FRED廣義美元(DTWEXBGS) 125.37", rows["FLOW_03"]["notes"])
+            self.assertNotIn("DXY", rows["FLOW_03"]["notes"])
             self.assertIn("5.02%", rows["FLOW_04"]["statistical_scope"])
             self.assertIn("1,310.5", rows["FLOW_06"]["statistical_scope"])
             self.assertEqual(rows["FLOW_06"]["period_covered"], "2026-11")

@@ -27,6 +27,7 @@ import zipfile
 from datetime import date, datetime, timedelta
 
 from common import describe_error, fetch_json, logger, now_iso, safe_float as _num
+from data_health import extract_http_status, record_non_core_status
 
 URL_CBC = "https://cpx.cbc.gov.tw/API/DataAPI/Get?FileName={f}"
 URL_NDC = "https://ws.ndc.gov.tw/Download.ashx?u=LzAwMS9hZG1pbmlzdHJhdG9yLzEwL3JlbGZpbGUvNTc4MS82MzkyL2VhMjM1YmQ5LWQwNTItNGE2OS1hYmZjLWQ1Yzc4NWQzZDBlMi56aXA%3d&n=5pmv5rCj5oyH5qiZ5Y%2bK54eI6JmfLnppcA%3d%3d&icon=.zip"
@@ -35,6 +36,18 @@ URL_MOF = "https://web02.mof.gov.tw/njswww/webMain.aspx?sys=220&ym=9000&kind=21&
 URL_MOEA_ORDERS = "https://service.moea.gov.tw/EE520/opendata/%E7%B6%93%E6%BF%9F%E9%83%A8%E7%B5%B1%E8%A8%88%E8%99%95_%E5%A4%96%E9%8A%B7%E8%A8%82%E5%96%AE_%E6%8C%89%E5%9C%B0%E5%8D%80%E5%88%86.csv"
 URL_FRED = "https://api.stlouisfed.org/fred/series/observations?series_id={sid}&api_key={key}&file_type=json&observation_start={start}"
 REVISION = "live (官方開放資料)"
+FRED_FX_REVISION = "live (FRED H.10 補齊)"
+ARCHIVED_REVISION = "archived (已停更歷史封存)"
+RETIRED_MACRO_NOTES = {
+    "INTL_DXY": "已停更歷史封存（無免費官方 ICE DXY API，下游已改接 FRED 廣義美元指數 INTL_USD_BROAD / DTWEXBGS）",
+    "INTL_SOX_INDEX": "已停更歷史封存（無免費官方 PHLX SOX API，下游已改接授權美股半導體 ETF SMH）",
+}
+FRED_STANDARD_SERIES = (
+    ("US_10Y_YIELD", "DGS10", "美國 10 年期公債殖利率", "macro_fred_dgs10"),
+    ("US_FED_RATE_UPPER", "DFEDTARU", "聯邦資金利率目標上限", "macro_fred_dfedtaru"),
+    ("INTL_VIX", "VIXCLS", "VIX 恐慌指數", "macro_fred_vixcls"),
+    ("INTL_USD_BROAD", "DTWEXBGS", "聯準會廣義美元指數", "macro_fred_dtwexbgs"),
+)
 KEEP_MONTHS = 14
 KEEP_DAYS = 30
 NEW_DICTIONARY = {
@@ -268,23 +281,93 @@ def _release(cbc_payload):
         return None
 
 
-def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
-    """抓取全部來源 → ({metric_code: spec dict}, {來源: 狀態文字})。spec: {rows, release, unit_note, source}。"""
+def _safe_error(exc, secret=None):
+    """將例外轉成不含金鑰的精簡診斷（保留 HTTP 狀態碼）。"""
+    text = describe_error(exc)
+    if secret:
+        text = text.replace(secret, "***")
+    return text
+
+
+def merge_usd_twd_points(cbc_points, fred_points):
+    """
+    合併央行 BP01D01（台北外匯收盤價，官方主要基準）與 FRED DEXTAUS（H.10 紐約中午買入價）。
+    規則：
+    - 央行有值的日期一律採用央行 BP01D01；
+    - 僅對「晚於央行最新日期」的營業日（或央行完全失敗無資料時）以 FRED DEXTAUS 補齊。
+    回傳 ([(iso_date, rate), ...], {iso_date: 'cbc' | 'fred'})。
+    """
+    cbc_map = {p: v for p, v in (cbc_points or []) if p and v is not None}
+    cbc_latest = max(cbc_map) if cbc_map else ""
+    combined = dict(cbc_map)
+    sources = {p: "cbc" for p in cbc_map}
+    for p, v in (fred_points or []):
+        if not p or v is None:
+            continue
+        if not cbc_latest or p > cbc_latest:
+            combined[p] = v
+            sources[p] = "fred"
+    ordered = [(p, combined[p]) for p in sorted(combined)]
+    return ordered, sources
+
+
+def archive_retired_market_macros(conn):
+    """
+    將已停更的 INTL_DXY 與 INTL_SOX_INDEX 歷史列由 'live ...' 改標為 'archived (已停更歷史封存)'，
+    避免 2027 開市後仍標示為即時來源而造成靜默誤導。回傳更新列數。
+    """
+    cur = conn.cursor()
+    updated = 0
+    for code, retire_note in RETIRED_MACRO_NOTES.items():
+        rows = cur.execute(
+            "SELECT obs_id, period_covered, notes FROM macro_observations WHERE metric_code = ? AND revision_version LIKE 'live%'",
+            (code,),
+        ).fetchall()
+        for r in rows:
+            cur.execute(
+                "DELETE FROM macro_observations WHERE metric_code = ? AND period_covered = ? AND revision_version = ?",
+                (code, r["period_covered"], ARCHIVED_REVISION),
+            )
+            old_note = str(r["notes"] or "").strip()
+            new_note = old_note if retire_note in old_note else (f"{old_note}｜{retire_note}" if old_note else retire_note)
+            cur.execute(
+                "UPDATE macro_observations SET revision_version = ?, notes = ? WHERE obs_id = ?",
+                (ARCHIVED_REVISION, new_note, r["obs_id"]),
+            )
+            updated += 1
+    return updated
+
+
+def gather_with_health(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
+    """抓取全部來源 → ({metric_code: spec dict}, {來源: 狀態文字}, [source_health dict...])。"""
     fj = fetch_json_fn or (lambda u: fetch_json(u, timeout=60, retries=2))
     fb = fetch_bytes_fn or _http_bytes
-    specs, status = {}, {}
+    specs, status, health = {}, {}, []
 
-    def cbc(name, f):
+    def add_health(source_key, outcome, *, data_date=None, record_count=0, http_status=None, message="", compliant_skip=False):
+        health.append({
+            "source_key": source_key,
+            "outcome": outcome,
+            "data_date": data_date,
+            "record_count": record_count,
+            "http_status": http_status,
+            "message": message,
+            "compliant_skip": compliant_skip,
+        })
+
+    def cbc(name, f, skey):
         try:
             payload = fj(URL_CBC.format(f=f))
             status[name] = "OK"
             return payload
         except Exception as exc:  # noqa: BLE001
+            err_txt = _safe_error(exc)
             logger.warning("總體資料 %s 取得失敗：%s: %s", name, type(exc).__name__, exc)
-            status[name] = f"失敗：{type(exc).__name__}"
+            status[name] = f"失敗：{err_txt}"
+            add_health(skey, "ERROR", http_status=extract_http_status(exc), message=f"{name} 取得失敗：{err_txt}")
             return None
 
-    p = cbc("CBC EF01M01", "EF01M01")
+    p = cbc("CBC EF01M01", "EF01M01", "macro_cbc_ef01m01")
     if p:
         try:
             m1b = parse_cbc(p, "貨幣總計數-M1B", "日平均", "年增率")
@@ -295,9 +378,15 @@ def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
             specs["TW_M2_YOY"] = {"rows": build_rows(m2, "yoy_rate", keep=KEEP_MONTHS, note_fn=n("M2")), "release": rel}
             specs["TW_M1B_M2_SPREAD"] = {"rows": build_rows(spread_points(m1b, m2), "score", keep=KEEP_MONTHS,
                                                             note_fn=lambda per, v: f"M1B 年增率減 M2 年增率 = {v:+.2f} 個百分點（{per}，央行 EF01M01）"), "release": rel}
+            cnt = len(m1b) + len(m2)
+            latest_d = m1b[-1][0] if m1b else rel
+            add_health("macro_cbc_ef01m01", "OK" if cnt else "WARNING", data_date=latest_d, record_count=cnt,
+                       http_status=200, message=f"M1B/M2 同步完成（最新期 {latest_d or 'N/A'}）" if cnt else "回傳空資料")
         except ValueError as exc:
             status["CBC EF01M01"] = f"解析失敗：{exc}"
-    p = cbc("CBC EF07M01", "EF07M01")
+            add_health("macro_cbc_ef01m01", "ERROR", message=f"解析失敗：{exc}")
+
+    p = cbc("CBC EF07M01", "EF07M01", "macro_cbc_ef07m01")
     if p:
         try:
             rel = _release(p)
@@ -307,43 +396,72 @@ def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
                                                           note_fn=lambda per, v: f"央行 EF07M01：外匯存底 {v:,.2f} 億美元（{per} 月底）"), "release": rel}
             specs["TW_CPI_YOY"] = {"rows": build_rows(cpi, "yoy_rate", keep=KEEP_MONTHS,
                                                       note_fn=lambda per, v: f"央行 EF07M01 轉載主計總處 CPI 年增率 {v:.2f}%（{per}）"), "release": rel}
+            cnt = len(fx) + len(cpi)
+            latest_d = fx[-1][0] if fx else rel
+            add_health("macro_cbc_ef07m01", "OK" if cnt else "WARNING", data_date=latest_d, record_count=cnt,
+                       http_status=200, message=f"外匯存底/CPI 同步完成（最新期 {latest_d or 'N/A'}）" if cnt else "回傳空資料")
         except ValueError as exc:
             status["CBC EF07M01"] = f"解析失敗：{exc}"
-    p = cbc("CBC EF03M01", "EF03M01")
+            add_health("macro_cbc_ef07m01", "ERROR", message=f"解析失敗：{exc}")
+
+    p = cbc("CBC EF03M01", "EF03M01", "macro_cbc_ef03m01")
     if p:
         try:
             fxd = parse_cbc(p, "貨幣機構存款-企業及個人存款-外匯存款", "期底餘額")
+            rel = _release(p)
             specs["TW_FX_DEPOSIT_BAL"] = {"rows": build_rows(fxd, "level", scale=1e-4, keep=KEEP_MONTHS,
                                                              note_fn=lambda per, v: f"央行 EF03M01：貨幣機構企業及個人外匯存款期底餘額 {v:,.4f} 兆元（{per} 月底，折合新台幣）"),
-                                          "release": _release(p)}
+                                          "release": rel}
+            latest_d = fxd[-1][0] if fxd else rel
+            add_health("macro_cbc_ef03m01", "OK" if fxd else "WARNING", data_date=latest_d, record_count=len(fxd),
+                       http_status=200, message=f"外匯存款餘額同步完成（最新期 {latest_d or 'N/A'}）" if fxd else "回傳空資料")
         except ValueError as exc:
             status["CBC EF03M01"] = f"解析失敗：{exc}"
-    p = cbc("CBC EFA4M01", "EFA4M01")
+            add_health("macro_cbc_ef03m01", "ERROR", message=f"解析失敗：{exc}")
+
+    p = cbc("CBC EFA4M01", "EFA4M01", "macro_cbc_efa4m01")
     if p:
         try:
             li = parse_cbc(p, "貨幣機構放款與投資(性質別)-合計", "年增率")
+            rel = _release(p)
             specs["TW_BANK_LOAN_INV_YOY"] = {"rows": build_rows(li, "yoy_rate", keep=KEEP_MONTHS,
                                                                 note_fn=lambda per, v: f"央行 EFA4M01：全體貨幣機構放款與投資年增率 {v:.2f}%（{per}，以成本衡量）"),
-                                             "release": _release(p)}
+                                             "release": rel}
+            latest_d = li[-1][0] if li else rel
+            add_health("macro_cbc_efa4m01", "OK" if li else "WARNING", data_date=latest_d, record_count=len(li),
+                       http_status=200, message=f"放款與投資年增率同步完成（最新期 {latest_d or 'N/A'}）" if li else "回傳空資料")
         except ValueError as exc:
             status["CBC EFA4M01"] = f"解析失敗：{exc}"
-    p = cbc("CBC EH45m01", "EH45m01")
+            add_health("macro_cbc_efa4m01", "ERROR", message=f"解析失敗：{exc}")
+
+    p = cbc("CBC EH45m01", "EH45m01", "macro_cbc_eh45m01")
     if p:
         try:
             mg = parse_cbc(p, "購屋貸款", "金額")
+            rel = _release(p)
             specs["TW_FIVE_BANK_MORTGAGE"] = {"rows": build_rows(mg, "level", scale=0.01, keep=KEEP_MONTHS,
                                                                  note_fn=lambda per, v: f"央行 EH45m01：五大銀行新承作購屋貸款金額 {v:,.2f} 億元（{per}）"),
-                                              "release": _release(p)}
+                                              "release": rel}
+            latest_d = mg[-1][0] if mg else rel
+            add_health("macro_cbc_eh45m01", "OK" if mg else "WARNING", data_date=latest_d, record_count=len(mg),
+                       http_status=200, message=f"五大銀行購屋貸款同步完成（最新期 {latest_d or 'N/A'}）" if mg else "回傳空資料")
         except ValueError as exc:
             status["CBC EH45m01"] = f"解析失敗：{exc}"
-    p = cbc("CBC BP01D01", "BP01D01")
+            add_health("macro_cbc_eh45m01", "ERROR", message=f"解析失敗：{exc}")
+
+    cbc_ntd, cbc_ntd_rel = [], None
+    p = cbc("CBC BP01D01", "BP01D01", "macro_cbc_bp01d01")
     if p:
         try:
-            ntd = parse_cbc(p, "新台幣NTD/USD")
-            specs["TW_USD_TWD"] = {"rows": build_rows(ntd, "level", keep=KEEP_DAYS,
-                                                      note_fn=lambda per, v: f"央行 BP01D01：新台幣兌美元 {v:.3f}（{per}，央行公布值，約落後 1~4 週）"), "release": _release(p)}
+            cbc_ntd = parse_cbc(p, "新台幣NTD/USD")
+            cbc_ntd_rel = _release(p)
+            latest_d = cbc_ntd[-1][0] if cbc_ntd else cbc_ntd_rel
+            add_health("macro_cbc_bp01d01", "OK" if cbc_ntd else "WARNING", data_date=latest_d, record_count=len(cbc_ntd),
+                       http_status=200, message=f"央行日匯率同步完成（最新日 {latest_d or 'N/A'}）" if cbc_ntd else "回傳空資料")
         except ValueError as exc:
             status["CBC BP01D01"] = f"解析失敗：{exc}"
+            add_health("macro_cbc_bp01d01", "ERROR", message=f"解析失敗：{exc}")
+
     try:
         nd = parse_ndc_zip(fb(URL_NDC))
         status["NDC 景氣指標及燈號"] = "OK" if nd["score"] else "解析不到資料"
@@ -354,18 +472,30 @@ def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
         if nd["five_rate"]:
             specs["TW_FIVE_BANK_NEW_RATE"] = {"rows": build_rows(nd["five_rate"], "yoy_rate", keep=KEEP_MONTHS,
                                                                  note_fn=lambda per, v: f"國發會景氣指標資料集：五大銀行新承做放款平均利率 {v:.3f}%（{per}）"), "release": None}
+        nd_cnt = len(nd["score"]) + len(nd["five_rate"])
+        nd_latest = nd["score"][-1][0] if nd["score"] else (nd["five_rate"][-1][0] if nd["five_rate"] else None)
+        add_health("macro_ndc", "OK" if nd["score"] else "WARNING", data_date=nd_latest, record_count=nd_cnt,
+                   http_status=200, message=f"景氣燈號與五大行利率同步完成（最新期 {nd_latest or 'N/A'}）" if nd["score"] else "解析不到景氣燈號資料")
     except Exception as exc:  # noqa: BLE001
+        err_txt = _safe_error(exc)
         logger.warning("總體資料 NDC 取得失敗：%s: %s", type(exc).__name__, exc)
-        status["NDC 景氣指標及燈號"] = f"失敗：{type(exc).__name__}"
+        status["NDC 景氣指標及燈號"] = f"失敗：{err_txt}"
+        add_health("macro_ndc", "ERROR", http_status=extract_http_status(exc), message=f"國發會 ZIP 取得失敗：{err_txt}")
+
     try:
         mof = parse_mof_trade(fb(URL_MOF).decode("utf-8-sig"))
         status["MOF 進出口"] = "OK" if mof else "解析不到資料"
         if mof:
             specs["TW_CUSTOMS_EXPORTS"] = {"rows": build_rows(mof, "level", scale=0.01, keep=KEEP_MONTHS,
                                                               note_fn=lambda per, v: f"財政部進出口統計：海關出口 {v:,.1f} 億美元（{per}）"), "release": None}
+        mof_latest = mof[-1][0] if mof else None
+        add_health("macro_mof_exports", "OK" if mof else "WARNING", data_date=mof_latest, record_count=len(mof),
+                   http_status=200, message=f"海關出口同步完成（最新期 {mof_latest or 'N/A'}）" if mof else "解析不到進出口資料")
     except Exception as exc:  # noqa: BLE001
+        err_txt = _safe_error(exc)
         logger.warning("總體資料 MOF 取得失敗：%s: %s", type(exc).__name__, exc)
-        status["MOF 進出口"] = f"失敗：{type(exc).__name__}"
+        status["MOF 進出口"] = f"失敗：{err_txt}"
+        add_health("macro_mof_exports", "ERROR", http_status=extract_http_status(exc), message=f"財政部進出口取得失敗：{err_txt}")
 
     try:
         orders = parse_moea_orders(fb(URL_MOEA_ORDERS).decode("utf-8-sig"))
@@ -373,38 +503,91 @@ def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
         if orders:
             specs["TW_EXPORT_ORDERS"] = {"rows": build_rows(orders, "level", scale=0.01, keep=KEEP_MONTHS,
                                                             note_fn=lambda per, v: f"經濟部統計處：外銷訂單 {v:,.1f} 億美元（{per}）"), "release": None}
+        ord_latest = orders[-1][0] if orders else None
+        add_health("macro_moea_orders", "OK" if orders else "WARNING", data_date=ord_latest, record_count=len(orders),
+                   http_status=200, message=f"外銷訂單同步完成（最新期 {ord_latest or 'N/A'}）" if orders else "解析不到外銷訂單資料")
     except Exception as exc:  # noqa: BLE001
+        err_txt = _safe_error(exc)
         logger.warning("總體資料 MOEA 外銷訂單取得失敗：%s: %s", type(exc).__name__, exc)
-        status["MOEA 外銷訂單"] = f"失敗：{describe_error(exc)}"
+        status["MOEA 外銷訂單"] = f"失敗：{err_txt}"
+        add_health("macro_moea_orders", "ERROR", http_status=extract_http_status(exc), message=f"經濟部外銷訂單取得失敗：{err_txt}")
 
+    fred_ntd = []
     if fred_key:
         start = (date.today() - timedelta(days=400)).isoformat()
-        for code, sid, label in (("US_10Y_YIELD", "DGS10", "美國 10 年期公債殖利率"), ("US_FED_RATE_UPPER", "DFEDTARU", "聯邦資金利率目標上限"),
-                                 ("INTL_VIX", "VIXCLS", "VIX 恐慌指數"), ("INTL_USD_BROAD", "DTWEXBGS", "聯準會廣義美元指數")):
+        for code, sid, label, skey in FRED_STANDARD_SERIES:
             try:
                 pts = parse_fred(fj(URL_FRED.format(sid=sid, key=fred_key, start=start)))
                 status[f"FRED {sid}"] = "OK" if pts else "解析不到資料"
                 if pts:
                     specs[code] = {"rows": build_rows(pts, "score", keep=KEEP_DAYS,
                                                       note_fn=lambda per, v, label=label, sid=sid: f"FRED {sid}：{label} {v:g}（{per}）"), "release": None}
-            except Exception as exc:  # noqa: BLE001 — 金鑰錯誤的訊息可能含金鑰，只記錄型別
+                latest_d = pts[-1][0] if pts else None
+                add_health(skey, "OK" if pts else "WARNING", data_date=latest_d, record_count=len(pts),
+                           http_status=200, message=f"FRED {sid} 同步完成（最新日 {latest_d or 'N/A'}）" if pts else f"FRED {sid} 回傳空資料")
+            except Exception as exc:  # noqa: BLE001 — 金鑰錯誤的訊息可能含金鑰，經 _safe_error 去敏
+                err_txt = _safe_error(exc, fred_key)
                 logger.warning("總體資料 FRED %s 取得失敗：%s", sid, type(exc).__name__)
-                status[f"FRED {sid}"] = f"失敗：{type(exc).__name__}"
+                status[f"FRED {sid}"] = f"失敗：{err_txt}"
+                add_health(skey, "ERROR", http_status=extract_http_status(exc), message=f"FRED {sid} 取得失敗：{err_txt}")
+
+        # FRED H.10 每日新台幣兌美元匯率 (DEXTAUS)：與央行 BP01D01 互補，僅補齊比央行更新的營業日
+        try:
+            fred_ntd = parse_fred(fj(URL_FRED.format(sid="DEXTAUS", key=fred_key, start=start)))
+            status["FRED DEXTAUS"] = "OK" if fred_ntd else "解析不到資料"
+            latest_fx_d = fred_ntd[-1][0] if fred_ntd else None
+            add_health("macro_fred_dextaus", "OK" if fred_ntd else "WARNING", data_date=latest_fx_d, record_count=len(fred_ntd),
+                       http_status=200, message=f"FRED DEXTAUS 同步完成（最新日 {latest_fx_d or 'N/A'}，H.10 紐約中午買入價）" if fred_ntd else "FRED DEXTAUS 回傳空資料")
+        except Exception as exc:  # noqa: BLE001
+            err_txt = _safe_error(exc, fred_key)
+            logger.warning("總體資料 FRED DEXTAUS 取得失敗：%s（TW_USD_TWD 安全降級使用央行 BP01D01）", type(exc).__name__)
+            status["FRED DEXTAUS"] = f"失敗：{err_txt}（已降級使用央行 BP01D01）"
+            add_health("macro_fred_dextaus", "ERROR", http_status=extract_http_status(exc),
+                       message=f"FRED DEXTAUS 取得失敗：{err_txt}；TW_USD_TWD 已安全降級使用央行 BP01D01")
     else:
         status["FRED"] = "略過：未設定 FRED_API_KEY"
+        for _code, sid, _label, skey in FRED_STANDARD_SERIES:
+            add_health(skey, "SKIPPED", message=f"未設定 FRED_API_KEY，略過 FRED {sid}")
+        add_health("macro_fred_dextaus", "SKIPPED", message="未設定 FRED_API_KEY，TW_USD_TWD 安全降級僅使用央行 BP01D01")
+
+    merged_ntd, ntd_sources = merge_usd_twd_points(cbc_ntd, fred_ntd)
+    if merged_ntd:
+        def _ntd_note(per, v):
+            if ntd_sources.get(per) == "fred":
+                return f"FRED DEXTAUS（H.10 紐約中午買入價，補齊央行 BP01D01 最新空窗）：新台幣兌美元 {v:.3f}（{per}）；與央行台北外匯收盤價口徑略有差異"
+            return f"央行 BP01D01：新台幣兌美元 {v:.3f}（{per}，央行台北外匯收盤價，約落後 1~4 週）"
+
+        ntd_rows = build_rows(merged_ntd, "level", keep=KEEP_DAYS, note_fn=_ntd_note)
+        for r in ntd_rows:
+            if ntd_sources.get(r["period"]) == "fred":
+                r["revision_version"] = FRED_FX_REVISION
+                r["release_date"] = r["period"]
+            else:
+                r["revision_version"] = REVISION
+                r["release_date"] = cbc_ntd_rel
+        specs["TW_USD_TWD"] = {"rows": ntd_rows, "release": cbc_ntd_rel}
+
+    return specs, status, health
+
+
+def gather(fred_key=None, fetch_json_fn=None, fetch_bytes_fn=None):
+    """抓取全部來源 → ({metric_code: spec dict}, {來源: 狀態文字})。spec: {rows, release}。"""
+    specs, status, _health = gather_with_health(fred_key=fred_key, fetch_json_fn=fetch_json_fn, fetch_bytes_fn=fetch_bytes_fn)
     return specs, status
 
 
 def apply_live_macro(conn=None, today=None, fetchers=None):
-    """抓取官方總體資料並寫入 macro_observations；官方期間內的手寫列被取代。回傳 {metrics: [...], status: {...}}。"""
+    """抓取官方總體資料並寫入 macro_observations 與 data_source_status；官方期間內的手寫列被取代。回傳 {applied, status, archived_retired}。"""
     from db import get_connection
 
     own = conn is None
     conn = conn or get_connection()
     try:
         fred_key = os.environ.get("FRED_API_KEY", "").strip()
-        specs, status = gather(fred_key or None, **(fetchers or {}))
+        specs, status, source_health = gather_with_health(fred_key or None, **(fetchers or {}))
         cur = conn.cursor()
+        # 停更的 INTL_DXY 與 INTL_SOX_INDEX 一律改標歷史封存，不再偽裝為即時行情
+        archived_cnt = archive_retired_market_macros(conn)
         # 全體上市櫃月營收合計：由已累積的 MOPS 資料加總 (本機計算，不需網路)
         mt = month_total_points(conn)
         if mt:
@@ -431,16 +614,32 @@ def apply_live_macro(conn=None, today=None, fetchers=None):
                 continue
             latest = rows[-1]["period"]
             # 官方資料涵蓋的期間內，手寫列不再保留 (官方還沒公布的更新期間才留下)
-            cur.execute("DELETE FROM macro_observations WHERE metric_code = ? AND revision_version != ? AND period_covered <= ?", (code, REVISION, latest))
+            cur.execute("DELETE FROM macro_observations WHERE metric_code = ? AND revision_version NOT LIKE 'live%' AND period_covered <= ?", (code, latest))
             for r in rows:
+                row_rev = r.get("revision_version") or REVISION
+                row_rel = r.get("release_date") or spec.get("release") or today_iso
+                # 同一期間若曾由其他 live 版本（例如 FRED 補齊後央行正式公布）寫入，先清舊版本避免重複期間列
+                cur.execute("DELETE FROM macro_observations WHERE metric_code = ? AND period_covered = ? AND revision_version != ?", (code, r["period"], row_rev))
                 cur.execute("""INSERT OR REPLACE INTO macro_observations
                     (metric_code, period_covered, release_date, fetched_at, raw_value, cleaned_value, prev_value, mom_pct, yoy_pct,
                      quality_grade, observation_type, revision_version, notes)
                     VALUES (?,?,?,?,?,?,?,?,?, 'A', (SELECT observation_type FROM data_dictionary WHERE metric_code = ?), ?, ?)""",
-                            (code, r["period"], spec.get("release") or today_iso, ts, r["raw"], r["raw"], r["prev"], r["mom"], r["yoy"], code, REVISION, r["note"]))
+                            (code, r["period"], row_rel, ts, r["raw"], r["raw"], r["prev"], r["mom"], r["yoy"], code, row_rev, r["note"]))
             applied.append(code)
+        for h in source_health:
+            record_non_core_status(
+                conn,
+                h["source_key"],
+                h["outcome"],
+                data_date=h["data_date"],
+                record_count=h["record_count"],
+                http_status=h["http_status"],
+                message=h["message"],
+                now_str=ts,
+                compliant_skip=h["compliant_skip"],
+            )
         conn.commit()
-        return {"applied": applied, "status": status}
+        return {"applied": applied, "status": status, "archived_retired": archived_cnt}
     finally:
         if own:
             conn.close()

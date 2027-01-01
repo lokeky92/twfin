@@ -444,6 +444,71 @@ class TestMacroAndReportLabels(unittest.TestCase):
             self.assertEqual(c["check_timestamp"], "2027-01-01T20:03:00+08:00")
             self.assertNotIn("2026-11-20", c["target_table_or_metric"])
 
+    def test_dq_checks_all_pass_when_bio_retail_is_excluded_unratable_and_alerts_on_non_core_or_stale_us(self):
+        clean_payload = {
+            "data_provenance": {
+                "last_live_ingestion": "2027-01-01T20:00:00+08:00",
+                "source_status": [
+                    {"source_key": "mi_index", "status": "OK", "message": "正常"},
+                    {"source_key": "taifex_foreign_oi", "status": "OK", "message": "[OK] HTTP 200｜正常"},
+                    {"source_key": "us_etf_twelvedata", "status": "OK", "message": "[OK] HTTP 200｜13 檔完成"},
+                ],
+                "score_history": {"days": 26},
+            },
+            "macro_latest": [
+                {"metric_code": "TW_TAIEX_INDEX", "period_covered": "2026-12-31", "cleaned_value": 38835.27, "mom_pct": -0.62, "revision_version": "live (TWSE 官方日線指數)"},
+                {"metric_code": "TW_M1B_YOY", "period_covered": "2026-11", "cleaned_value": 5.0, "revision_version": "live (官方開放資料)"},
+                {"metric_code": "TW_EXPORT_ORDERS", "period_covered": "2026-11", "cleaned_value": 600.0, "revision_version": "live (官方開放資料)"},
+            ],
+            "etf_center": {
+                "etfs": [
+                    {"etf_code": "0050", "listing_market": "TW", "metrics_source": "live", "trade_date": "2026-12-31", "as_of_date": "2026-12-31"},
+                    {"etf_code": "VOO", "listing_market": "US", "metrics_source": "live", "trade_date": "2026-12-31", "as_of_date": "2026-12-31", "bid_price": None, "ask_price": None},
+                ]
+            },
+            "industries": [
+                {"industry_id": "IND_SEMI_FOUNDRY", "total_weighted_score": 82.0, "score_source": "live"},
+                {"industry_id": "IND_BIO_RETAIL", "total_weighted_score": None, "score_source": "excluded_unratable"},
+            ],
+            "multi_agent_center": {
+                "data_quality_audit": {
+                    "audited_at": "2027-01-01T20:03:00+08:00",
+                    "seven_statutory_checks": [
+                        {"check_no": 4, "status": "PASS", "detail": "覆蓋率 78%"},
+                        {"check_no": 5, "status": "PASS", "detail": "淨值與折溢價留空"},
+                        {"check_no": 6, "status": "PASS", "detail": "沒有手寫殘留列（另有 1 列合規防呆排除不評分 excluded_unratable）"},
+                        {"check_no": 7, "status": "PASS", "detail": "沒有重複列"},
+                    ],
+                }
+            },
+        }
+        all_ok = {c["check_id"]: c for c in lv.build_live_dq_checks(clean_payload)}
+        self.assertEqual({c["status"] for c in all_ok.values()}, {"PASS"})
+        self.assertIn("excluded_unratable", all_ok["CHK_MISSING_01"]["observed_value"])
+
+        # 非核心來源 TAIFEX 403 與美股 ETF 過期凍結 → CHK_SLA_01 與 CHK_SLA_03 必須如實轉為 WARNING
+        degraded = dict(clean_payload)
+        degraded["data_provenance"] = dict(
+            clean_payload["data_provenance"],
+            source_status=[
+                {"source_key": "mi_index", "status": "OK", "message": "正常"},
+                {"source_key": "taifex_foreign_oi", "status": "FAILED", "message": "[ERROR] HTTP 403｜外資期貨未平倉取得失敗"},
+                {"source_key": "us_etf_twelvedata", "status": "DEGRADED", "message": "[SKIPPED]｜未設定 TWELVE_DATA_API_KEY"},
+            ],
+        )
+        degraded["etf_center"] = {
+            "etfs": [
+                {"etf_code": "0050", "listing_market": "TW", "metrics_source": "live", "trade_date": "2027-01-15", "as_of_date": "2027-01-15"},
+                {"etf_code": "VOO", "listing_market": "US", "metrics_source": "live", "trade_date": "2026-12-31", "as_of_date": "2026-12-31", "bid_price": None, "ask_price": None},
+            ]
+        }
+        bad_chk = {c["check_id"]: c for c in lv.build_live_dq_checks(degraded)}
+        self.assertEqual(bad_chk["CHK_SLA_01"]["status"], "WARNING")
+        self.assertIn("taifex_foreign_oi=FAILED [HTTP 403]", bad_chk["CHK_SLA_01"]["observed_value"])
+        self.assertEqual(bad_chk["CHK_SLA_03"]["status"], "WARNING")
+        self.assertIn("落後台股", bad_chk["CHK_SLA_03"]["action_taken"])
+        self.assertIn("TWELVE_DATA_API_KEY", bad_chk["CHK_SLA_03"]["action_taken"])
+
     def test_handwritten_reports_lose_the_verified_label(self):
         out = lv.label_reports([{"report_id": "a", "update_status": "已驗證最新發布 (Verified Final)", "text_source": "seed"},
                                 {"report_id": "b", "update_status": "即時產生", "text_source": "live"}])

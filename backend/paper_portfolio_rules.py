@@ -43,15 +43,21 @@ def _extract_market_ctx(brief):
     taiex = (brief.get("market_index") or {}).get("發行量加權股價指數") or {}
     flow0 = (brief.get("institutional_flows_5d") or [{}])[0] if brief.get("institutional_flows_5d") else {}
     macro = _extract_macro(brief.get("macro_highlights"))
+    smh = macro.get("US_ETF_SMH") or {}
+    smh_is_live = smh.get("metrics_source") == "live" and smh.get("is_fresh") is not False
     return {
         "taiex_close": safe_float(taiex.get("close_index")),
         "taiex_chg": safe_float(taiex.get("change_pct")),
         "foreign_bil": safe_float(flow0.get("foreign_billion")),
         "total_3insti_bil": safe_float(flow0.get("total_billion")),
         "us10y": safe_float((macro.get("US_10Y_YIELD") or {}).get("value")),
+        "fed_upper": safe_float((macro.get("US_FED_RATE_UPPER") or {}).get("value")),
+        "usd_broad": safe_float((macro.get("INTL_USD_BROAD") or {}).get("value")),
         "vix": safe_float((macro.get("INTL_VIX") or {}).get("value")),
-        "sox_val": safe_float((macro.get("INTL_SOX_INDEX") or {}).get("value")),
-        "sox_yoy": safe_float((macro.get("INTL_SOX_INDEX") or {}).get("yoy_pct")),
+        "smh_val": safe_float(smh.get("value")) if smh_is_live else None,
+        "smh_chg": safe_float(smh.get("change_pct")) if smh_is_live else None,
+        "smh_period": smh.get("period"),
+        "smh_stale": bool(smh) and not smh_is_live,
     }
 
 
@@ -215,10 +221,18 @@ def _build_briefing_markdown(as_of, portfolio, orders, top_action, top_reason, m
         macro_parts.append(f"外資 {market_ctx['foreign_bil']:+.1f} 億")
     if market_ctx.get("total_3insti_bil") is not None:
         macro_parts.append(f"三大法人 {market_ctx['total_3insti_bil']:+.1f} 億")
-    if market_ctx.get("sox_val") is not None:
-        macro_parts.append(f"費半 {market_ctx['sox_val']:,.0f}")
+    if market_ctx.get("smh_val") is not None:
+        smh_chg = f"（{market_ctx['smh_chg']:+.2f}%）" if market_ctx.get("smh_chg") is not None else ""
+        macro_parts.append(f"美股半導體 SMH ${market_ctx['smh_val']:.2f}{smh_chg}")
+    elif market_ctx.get("smh_stale"):
+        per_txt = f"截至 {market_ctx['smh_period']}" if market_ctx.get("smh_period") else "尚未更新"
+        macro_parts.append(f"美股半導體 SMH（資料過舊／{per_txt}，不作為即時依據）")
+    if market_ctx.get("usd_broad") is not None:
+        macro_parts.append(f"FRED廣義美元(DTWEXBGS) {market_ctx['usd_broad']:.2f}")
     if market_ctx.get("us10y") is not None:
         macro_parts.append(f"美債10Y {market_ctx['us10y']:.2f}%")
+    if market_ctx.get("fed_upper") is not None:
+        macro_parts.append(f"Fed上限 {market_ctx['fed_upper']:.2f}%")
     if market_ctx.get("vix") is not None:
         macro_parts.append(f"VIX {market_ctx['vix']:.2f}")
     lines.append(f"- **大盤、籌碼與總經環境摘要**：{'｜'.join(macro_parts) if macro_parts else '官方數據正常更新中'}")

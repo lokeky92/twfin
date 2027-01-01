@@ -1,5 +1,26 @@
 # 工作紀錄 (WORKLOG)
 
+## 2027-01-01（下一輪資料品質與可觀測性優化）
+
+### 完成項目（4 項資料與可觀測性升級）
+1. **新台幣匯率 `TW_USD_TWD` 雙來源互補（央行 `BP01D01` ＋ FRED `DEXTAUS`）**：
+   - 於 `backend/macro_live.py` 新增聯準會 H.10 每日 USD/TWD 官方免費序列 `DEXTAUS`（沿用既有 `FRED_API_KEY`），並新增純函式 `merge_usd_twd_points()`。
+   - 維持央行 `BP01D01`（台北外匯收盤價）作為官方主要基準；僅針對晚於央行最新日期的營業日以 FRED `DEXTAUS`（紐約中午買入價）補齊 `macro_latest[TW_USD_TWD]` 與 `macro_series[TW_USD_TWD]`，並於 `revision_version`（`live (官方開放資料)` vs `live (FRED H.10 補齊)`）與 `notes` 清楚揭露來源與口徑差異。當央行後續補齊同日資料時自動覆寫不重複；若未設定 `FRED_API_KEY` 或請求失敗則安全降級回退使用央行 `BP01D01` 且絕不洩漏金鑰。
+2. **停更指標 `INTL_DXY` / `INTL_SOX_INDEX` 下游切換 ＋ `US_FED_RATE_UPPER` 筆誤修正 ＋ 美股 ETF 過期告警**：
+   - 新增 `archive_retired_market_macros()`（於 `macro_live.py` 與 `us_etf_live.py` 呼叫），將已停更的 `INTL_DXY` 與 `INTL_SOX_INDEX` 歷史列由 `live (公開日線行情)` 改標為 `archived (已停更歷史封存)`，避免 2027 開市後靜默誤導。
+   - 下游美元指標（`scenario_monitor.py`、`live_asset_flows.py`、`live_pulse.py`、`paper_portfolio_data.py`、`paper_portfolio_rules.py`、`frontend/assets/js/04-overview.js`、`09-etf-center.js`）全面切換至既有 FRED 官方序列 `INTL_USD_BROAD`（明標 `DTWEXBGS` 口徑並校準門檻 `<122 / 122~126 / >126`）。
+   - 下游半導體代理指標改以正式授權美股半導體 ETF `SMH`（Twelve Data）銜接：情境監控採相對 60 日均線乖離率（`≥0%` 止跌回穩、`<-5%` 轉弱），若 `SMH` 尚未更新為即時或交易日落後台股逾 4 個營業日則誠實標示無資料不誤判；同步修正 `paper_portfolio_data.py` 欄名筆誤 `US_FED_RATE` → `US_FED_RATE_UPPER`。
+   - `backend/live_views.py` 的 `CHK_SLA_03` 納入美股 13 檔 ETF `trade_date` 新鮮度與 `us_etf_twelvedata` 來源狀態檢核，若美股交易日明顯落後台股或因未設 `TWELVE_DATA_API_KEY` 凍結，如實發出 `WARNING` 而非靜默 `PASS`。
+3. **消除 `IND_BIO_RETAIL` 造成的全站唯一 DQ `WARNING`**：
+   - 維持「異質混合分類不硬評分」防呆原則；`backend/live_scoring.py` 的 `apply_live_scoring()` 每次同步自動更新 `IND_BIO_RETAIL` 的 `as_of_date`、`period_covered` 與防呆說明，並將 `score_source` 由 `seed` 改標為 `excluded_unratable`。
+   - 更新 `backend/live_views.py`（`CHK_MISSING_01`）與 `argon_multi_agent/engine/live_audit_session.py`（七項稽核第 6 項）：合規防呆排除列 `excluded_unratable` 不再誤報為手寫 `seed` 警告，讓乾淨即時狀態下全站 7 項 DQ 檢核達 100% `PASS`，同時保留對真正手寫 `seed` 列的告警防呆。
+4. **補齊非核心來源健康度入庫（消滅綠燈靜默失敗）**：
+   - 於 `backend/data_health.py` 註冊非核心來源清單（`twse_margin`、`taifex_foreign_oi`、`us_etf_twelvedata`、`macro_cbc_*`、`macro_moea_orders`、`macro_ndc`、`macro_mof_exports`、`macro_fred_*` 含 `DEXTAUS`，並依發布頻率正確設定 `daily` 旗標）及 `record_non_core_status()` / `extract_http_status()`。
+   - `market_stats_live.py`、`us_etf_live.py`、`macro_live.py` 每次執行皆將狀態（`OK` / `WARNING` / `ERROR` / `SKIPPED`）、HTTP 狀態碼與診斷摘要寫入 `data_source_status`，嚴格區分休市日合規略過與真實 HTTP 錯誤（如 TAIFEX 403、Twelve Data 429）。
+   - 更新 `CHK_SLA_01`（`live_views.py`）、`run_pipeline.py` 與前端新鮮度面板（`frontend/assets/js/01-core.js`），使非核心來源異常如實顯示於儀表板與 DQ 檢核，同時不因非核心來源偶發 403 中斷正常資料匯出。
+
+---
+
 ## 2027-01-01
 
 ### 完成項目（合規改造、資料補缺與過時檢核清理）
