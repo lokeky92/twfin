@@ -408,5 +408,358 @@ class TestComparisonSensitivityAndCLI(unittest.TestCase):
         self.assertEqual(out_data["anomalies"], [])
 
 
+class TestBearCashValveMechanicsAndLookahead(unittest.TestCase):
+    """v2.1 熊市現金閥機制、遲滯回補與零未來資料不變性測試（純離線）"""
+
+    def _build_deep_bear_dataset(self, n_days=190):
+        """
+        構造含明確多頭 -> 深熊（觸發開閥）-> 遲滯死區 -> 止穩反彈（觸發關閥）的合成資料集。
+        """
+        dates = _make_weekdays("2022-01-03", n_days)
+        prices = {c: {} for c in ("0050", "006208", "0052", "2330", "00713", "0056")}
+        taiex = {}
+        vix = {}
+        dgs10 = {}
+
+        p = {"0050": 145.0, "006208": 85.0, "0052": 135.0, "2330": 630.0, "00713": 45.0, "0056": 33.0}
+        tx = 18300.0
+        for i, d in enumerate(dates):
+            if i < 65:
+                # 平穩偏多期（平時應維持 100% 滿倉）
+                r_mkt = 0.0012
+                r_semi = 0.0015
+                r_hdiv = 0.0006
+                vix_v = 16.0
+                y10_v = 1.9
+            elif i < 110:
+                # 明確深熊期（加權跌破季線 > 6% 且 VIX 飆升至 32、美債急升）
+                r_mkt = -0.0065
+                r_semi = -0.0080
+                r_hdiv = -0.0020
+                vix_v = 32.5
+                y10_v = 4.4
+            elif i < 125:
+                # 弱勢震盪死區（VIX 略降至 24、加權仍在 MA60 下方；不應過早關閥）
+                r_mkt = 0.0005
+                r_semi = 0.0004
+                r_hdiv = 0.0003
+                vix_v = 24.5
+                y10_v = 4.2
+            else:
+                # 明確止穩復甦期（VIX 回落至 16、加權強勢站回 MA20 與 MA60）
+                r_mkt = 0.0055
+                r_semi = 0.0068
+                r_hdiv = 0.0020
+                vix_v = 15.5
+                y10_v = 3.5
+
+            if i > 0:
+                tx = round(tx * (1.0 + r_mkt), 2)
+                p["0050"] = round(p["0050"] * (1.0 + r_mkt), 2)
+                p["006208"] = round(p["006208"] * (1.0 + r_mkt * 0.99), 2)
+                p["0052"] = round(p["0052"] * (1.0 + r_semi), 2)
+                p["2330"] = round(p["2330"] * (1.0 + r_semi * 1.02), 2)
+                p["00713"] = round(p["00713"] * (1.0 + r_hdiv), 2)
+                p["0056"] = round(p["0056"] * (1.0 + r_hdiv * 1.05), 2)
+
+            taiex[d] = tx
+            vix[d] = vix_v
+            dgs10[d] = y10_v
+            for code, val in p.items():
+                prices[code][d] = val
+
+        raw_divs = [
+            ("00713", 90, 1.5),  # 開閥期間配息，不應把保留熊市現金倒回股票
+            ("0050", 150, 2.0),  # 關閥後配息，應正常再投入
+        ]
+        dividends = [(c, dates[idx], amt) for c, idx, amt in raw_divs if idx < n_days]
+        return ppb.BacktestDataset(
+            prices=prices,
+            taiex=taiex,
+            dividends=dividends,
+            splits=[],
+            macro={"VIXCLS": vix, "DGS10": dgs10},
+        ), dates
+
+    def test_evaluate_bear_valve_hysteresis_state_machine(self):
+        cfg = ppb.make_bear_valve_config(target_cash_pct=20.0, preset="standard")
+        flat_tx = [18000.0] * 60
+        # 1. 常態維持關閉
+        is_open, changed, _rsn, _diag = ppb.evaluate_bear_valve_state(False, 0.20, flat_tx, 16.0, cfg)
+        self.assertFalse(is_open)
+        self.assertFalse(changed)
+
+        # 2. regime_score <= -0.55 開閥
+        is_open, changed, rsn, _diag = ppb.evaluate_bear_valve_state(False, -0.60, flat_tx, 20.0, cfg)
+        self.assertTrue(is_open)
+        self.assertTrue(changed)
+        self.assertIn("regime", rsn)
+
+        # 3. 壓力條件 (bias60 <= -6% 且 VIX >= 25) 即使 regime 未破 -0.55 亦開閥
+        stressed_tx = [20000.0] * 59 + [18500.0]  # bias60 ≈ -7.4%
+        is_open, changed, rsn, diag = ppb.evaluate_bear_valve_state(False, -0.40, stressed_tx, 26.5, cfg)
+        self.assertTrue(is_open)
+        self.assertTrue(changed)
+        self.assertLessEqual(diag["taiex_bias60_pct"], -6.0)
+        self.assertIn("VIX", rsn)
+
+        # 4. 遲滯死區：已開閥且 regime=-0.30（介於 -0.55 與 -0.15）且 VIX=24 -> 保持開啟不洗盤
+        is_open, changed, _rsn, _diag = ppb.evaluate_bear_valve_state(True, -0.30, stressed_tx, 24.0, cfg)
+        self.assertTrue(is_open)
+        self.assertFalse(changed)
+
+        # 5. 止穩條件 A：regime >= -0.15 關閥
+        is_open, changed, rsn, _diag = ppb.evaluate_bear_valve_state(True, -0.10, stressed_tx, 24.0, cfg)
+        self.assertFalse(is_open)
+        self.assertTrue(changed)
+        self.assertIn("regime", rsn)
+
+        # 6. 止穩條件 B：VIX < 22 且站回 MA20/MA60 關閥（即使 regime=-0.25）
+        recovered_tx = [17000.0] * 50 + [17500.0] * 9 + [18200.0]
+        is_open, changed, rsn, diag = ppb.evaluate_bear_valve_state(True, -0.25, recovered_tx, 19.5, cfg)
+        self.assertFalse(is_open)
+        self.assertTrue(changed)
+        self.assertTrue(diag["taiex_above_ma20"])
+        self.assertTrue(diag["taiex_above_ma60"])
+        self.assertIn("MA20/MA60", rsn)
+
+    def test_bear_valve_20_and_35_full_lifecycle_and_no_cooldown_block_on_reentry(self):
+        ds, dates = self._build_deep_bear_dataset(n_days=190)
+        start_d = dates[30]
+
+        for target_cash in (20.0, 35.0):
+            pol = ppb.make_production_v2_policy(
+                band_profile="standard",
+                bear_cash_valve=ppb.make_bear_valve_config(target_cash_pct=target_cash, preset="standard"),
+            )
+            res = ppb.run_candidate_v2(ds, policy=pol, start_date=start_d)
+            daily = res["daily"]
+            events = res["valve_events"]
+
+            # 1. 初期平穩期應維持 100% 滿倉（valve_open == False，現金 < 1.5%）
+            early = daily[:25]
+            self.assertTrue(all(not r["valve_open"] for r in early))
+            self.assertLess(max(r["cash_pct"] for r in early), 1.5)
+
+            # 2. 深熊期間應開閥並切出接近 target_cash（±3% 內）的真實現金
+            self.assertGreaterEqual(len(events), 1)
+            ep0 = events[0]
+            self.assertIsNotNone(ep0["open_date"])
+            self.assertIsNotNone(ep0["close_date"])
+            self.assertGreater(ep0["holding_trading_days"], 5)
+
+            open_day_rec = next(r for r in daily if r["date"] == ep0["open_date"])
+            self.assertTrue(open_day_rec["valve_open"])
+            self.assertAlmostEqual(open_day_rec["cash_pct"], target_cash, delta=2.5)
+
+            # 開閥期間即使領到股息，現金仍應維持 >= target_cash - 2.5%（絕不誤將保留現金買光）
+            in_valve_recs = [r for r in daily if ep0["open_date"] <= r["date"] < ep0["close_date"]]
+            self.assertTrue(all(r["valve_open"] for r in in_valve_recs))
+            self.assertGreaterEqual(min(r["cash_pct"] for r in in_valve_recs), target_cash - 3.0)
+
+            # 3. 止穩關閥當日即免冷卻期全數回補至滿倉（cash_pct < 1.5%），即使刻意設超大冷卻期亦不卡單
+            close_day_rec = next(r for r in daily if r["date"] == ep0["close_date"])
+            self.assertFalse(close_day_rec["valve_open"])
+            self.assertLess(close_day_rec["cash_pct"], 1.5)
+            close_trades = [t for t in res["trades"] if t["date"] == ep0["close_date"] and t["tag"] == "bear_valve_close"]
+            self.assertGreaterEqual(len(close_trades), 1)
+
+            # 驗證 90 天超長常規冷卻期仍不會卡住現金閥即時關閥回補
+            pol_long_cd = ppb.make_production_v2_policy(
+                band_profile="standard",
+                bear_cash_valve=ppb.make_bear_valve_config(target_cash_pct=target_cash, preset="standard"),
+            )
+            pol_long_cd.cooldown_trading_days = 90
+            res_long_cd = ppb.run_candidate_v2(ds, policy=pol_long_cd, start_date=start_d)
+            ep_lc = res_long_cd["valve_events"][0]
+            self.assertLess(ep_lc["holding_trading_days"], 90)
+            close_rec_lc = next(r for r in res_long_cd["daily"] if r["date"] == ep_lc["close_date"])
+            self.assertLess(close_rec_lc["cash_pct"], 1.5)
+
+            # 確認事件紀錄有填妥大盤與 0050 報酬及判定
+            self.assertIsNotNone(ep0["taiex_return_pct"])
+            self.assertIsNotNone(ep0["bench_0050_price_return_pct"])
+            self.assertIn(ep0["verdict"], ("避開下跌", "賣低買高/洗盤", "橫盤震盪"))
+
+    def test_bear_valve_zero_lookahead_invariance(self):
+        """竄改第 t 日之後的價格、加權、VIX、殖利率、配息與分割，v2.1 開關閥狀態、成交與淨值於 <= t 日完全不變。"""
+        ds, dates = self._build_deep_bear_dataset(n_days=190)
+        start_d = dates[30]
+
+        for target_cash in (20.0, 35.0):
+            pol = ppb.make_production_v2_policy(
+                band_profile="standard",
+                bear_cash_valve=ppb.make_bear_valve_config(target_cash_pct=target_cash, preset="standard"),
+            )
+            base_res = ppb.run_candidate_v2(ds, policy=pol, start_date=start_d)
+
+            # 分別在開閥前(70)、開閥中(105)、關閥後(155)三個時間點竄改未來資料
+            for cutoff_idx in (70, 105, 155):
+                cutoff_d = dates[cutoff_idx]
+                future_d = dates[cutoff_idx + 4]
+                mod = copy.deepcopy(ds)
+                for code, pmap in mod.prices.items():
+                    for d in list(pmap.keys()):
+                        if d > cutoff_d:
+                            pmap[d] = round(pmap[d] * (0.25 if code == "0050" else 3.2), 2)
+                for d in list(mod.taiex.keys()):
+                    if d > cutoff_d:
+                        mod.taiex[d] = round(mod.taiex[d] * 2.5, 2)
+                for sid, mmap in mod.macro.items():
+                    for d in list(mmap.keys()):
+                        if d > cutoff_d:
+                            mmap[d] = 9.0 if sid == "VIXCLS" else 1.0
+                mod.dividends.append(("0050", future_d, 30.0))
+                mod.splits.append(("0052", future_d, 5.0))
+
+                pert_res = ppb.run_candidate_v2(mod, policy=pol, start_date=start_d)
+                orig_daily = [r for r in base_res["daily"] if r["date"] <= cutoff_d]
+                pert_daily = [r for r in pert_res["daily"] if r["date"] <= cutoff_d]
+                self.assertEqual(orig_daily, pert_daily, f"v2.1({target_cash}%) 於 cutoff={cutoff_d} 以前淨值/開關閥受未來資料影響")
+
+                orig_trades = [t for t in base_res["trades"] if t["date"] <= cutoff_d]
+                pert_trades = [t for t in pert_res["trades"] if t["date"] <= cutoff_d]
+                self.assertEqual(orig_trades, pert_trades, f"v2.1({target_cash}%) 於 cutoff={cutoff_d} 以前成交受未來資料影響")
+
+    def test_bear_valve_same_day_perturbation_cannot_change_valve_decision(self):
+        """即使竄改第 t 日當天收盤價、加權與 VIX，第 t 日的現金閥開關判定仍嚴格不變（< d_t）。"""
+        ds, dates = self._build_deep_bear_dataset(n_days=140)
+        target_d = dates[85]
+        mod = copy.deepcopy(ds)
+        mod.taiex[target_d] = 50000.0
+        mod.macro["VIXCLS"][target_d] = 5.0
+        mod.macro["DGS10"][target_d] = 0.5
+        for code in mod.prices:
+            mod.prices[code][target_d] = 9999.0
+
+        pol = ppb.make_production_v2_policy(
+            bear_cash_valve=ppb.make_bear_valve_config(target_cash_pct=20.0, preset="standard")
+        )
+        pit1 = ppb._PointInTimeIndex(ds)
+        pit2 = ppb._PointInTimeIndex(mod)
+        sig1 = ppb.compute_regime_signal(pit1, target_d, policy=pol, include_foreign_flow=False)
+        sig2 = ppb.compute_regime_signal(pit2, target_d, policy=pol, include_foreign_flow=False)
+        self.assertEqual(sig1, sig2)
+
+        tx1 = [c for _d, c in pit1.taiex_before(target_d, limit=80)]
+        tx2 = [c for _d, c in pit2.taiex_before(target_d, limit=80)]
+        vix1 = pit1.macro_before("VIXCLS", target_d, limit=1)[-1][1]
+        vix2 = pit2.macro_before("VIXCLS", target_d, limit=1)[-1][1]
+        self.assertEqual(
+            ppb.evaluate_bear_valve_state(False, sig1["regime_score"], tx1, vix1, pol.bear_cash_valve),
+            ppb.evaluate_bear_valve_state(False, sig2["regime_score"], tx2, vix2, pol.bear_cash_valve),
+        )
+
+
+class TestCacheMergeSegmentsAndBearStressSuite(unittest.TestCase):
+    """快取合併、分段統計與 v2.1 壓力測試套件測試（純離線）"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="twfin_v21_test_")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_merge_official_caches_deduplicates_and_preserves_later_overlap(self):
+        p1 = os.path.join(self.tmp, "part1.json")
+        p2 = os.path.join(self.tmp, "part2.json")
+        out_p = os.path.join(self.tmp, "merged.json")
+
+        with open(p1, "w", encoding="utf-8") as f:
+            json.dump({
+                "prices": {"0050": {"2022-01-03": [145.0, 1000, 145000], "2023-10-02": [120.0, 500, 60000]}},
+                "taiex": {"2022-01-03": 18270.0, "2023-10-02": 16500.0},
+                "dividends": [["0050", "2022-01-21", 3.2], ["0056", "2023-10-19", 1.0]],
+                "fred": {"VIXCLS": {"2022-01-03": 16.6, "2023-10-02": 17.0}},
+                "failures": [],
+            }, f)
+        with open(p2, "w", encoding="utf-8") as f:
+            json.dump({
+                "prices": {
+                    "0050": {"2023-10-02": [121.5, 600, 72900], "2024-01-02": [135.0, 800, 108000]},
+                    "00919": {"2023-10-02": [21.0, 900, 18900]},
+                },
+                "taiex": {"2023-10-02": 16556.0, "2024-01-02": 17853.0},
+                "dividends": [["0056", "2023-10-19", 1.2], ["0050", "2024-01-17", 3.0]],
+                "fred": {"VIXCLS": {"2023-10-02": 17.6, "2024-01-02": 13.2}},
+                "failures": [],
+            }, f)
+
+        merged = ppb.merge_official_caches([p1, p2], output_path=out_p)
+        self.assertTrue(os.path.exists(out_p))
+        # 重疊日期應以較晚快取為準
+        self.assertEqual(merged["prices"]["0050"]["2023-10-02"][0], 121.5)
+        self.assertEqual(merged["taiex"]["2023-10-02"], 16556.0)
+        self.assertEqual(merged["fred"]["VIXCLS"]["2023-10-02"], 17.6)
+        # 股息去重並按日期排序
+        self.assertEqual(len(merged["dividends"]), 3)
+        self.assertEqual(merged["dividends"][1], ["0056", "2023-10-19", 1.2])
+        # 僅第二份才有的 00919 如實保留而不補假早期資料
+        self.assertEqual(merged["meta"]["coverage"]["00919"]["start"], "2023-10-02")
+
+        ds = ppb.load_dataset_from_cache(out_p, splits=())
+        self.assertEqual(len(ds.prices["0050"]), 3)
+        self.assertEqual(len(ds.taiex), 3)
+
+    def test_compute_segmented_metrics_chains_to_exact_total_return(self):
+        daily = [
+            {"date": "2022-01-03", "nav": 950_000.0, "cash_pct": 0.5, "valve_open": False},
+            {"date": "2022-06-15", "nav": 800_000.0, "cash_pct": 20.0, "valve_open": True},
+            {"date": "2022-12-30", "nav": 850_000.0, "cash_pct": 0.5, "valve_open": False},
+            {"date": "2023-06-15", "nav": 920_000.0, "cash_pct": 0.5, "valve_open": False},
+            {"date": "2023-12-29", "nav": 1_020_000.0, "cash_pct": 0.5, "valve_open": False},
+            {"date": "2024-08-05", "nav": 918_000.0, "cash_pct": 0.5, "valve_open": False},
+            {"date": "2026-12-31", "nav": 1_530_000.0, "cash_pct": 0.5, "valve_open": False},
+        ]
+        segs = ppb.compute_segmented_metrics(daily, segments=ppb.DEFAULT_5Y_SEGMENTS, initial_capital=1_000_000.0)
+        self.assertEqual(len(segs), 3)
+        self.assertEqual(segs[0]["return_pct"], -15.0)
+        self.assertEqual(segs[0]["mdd_pct"], -20.0)
+        self.assertEqual(segs[0]["valve_open_days"], 1)
+        self.assertEqual(segs[1]["return_pct"], 20.0)
+        self.assertEqual(segs[2]["return_pct"], 50.0)
+        self.assertEqual(segs[2]["mdd_pct"], -10.0)
+        chained = (1 + segs[0]["return_pct"] / 100.0) * (1 + segs[1]["return_pct"] / 100.0) * (1 + segs[2]["return_pct"] / 100.0) - 1.0
+        self.assertAlmostEqual(chained * 100.0, 53.0, places=4)
+
+    def test_bear_stress_suite_and_cli_roundtrip(self):
+        # 使用 TestBearCashValveMechanicsAndLookahead 的合成深熊資料跑完整 suite 與 CLI
+        helper = TestBearCashValveMechanicsAndLookahead()
+        ds, dates = helper._build_deep_bear_dataset(n_days=190)
+        segs = (
+            ("seg1", "初期多頭", dates[30], dates[64]),
+            ("seg2", "深熊期", dates[65], dates[124]),
+            ("seg3", "復甦期", dates[125], dates[-1]),
+        )
+        suite = ppb.run_v21_bear_stress_suite(ds, start_date=dates[30], end_date=dates[-1], segments=segs)
+        self.assertEqual(
+            set(suite["strategies"].keys()),
+            {"baseline_a", "v2_standard", "v2_wide", "v2_1_cash20", "v2_1_cash35"},
+        )
+        self.assertEqual(len(suite["valve_sensitivity"]), 6)
+        md = ppb.format_bear_stress_markdown(suite)
+        self.assertIn("5 年全期", md)
+        self.assertIn("分段拆解表", md)
+        self.assertIn("現金閥事件紀錄", md)
+        self.assertIn("門檻微調敏感度檢查", md)
+
+        # CLI --bear-stress 端到端測試
+        cache_p = os.path.join(self.tmp, "bear_cache.json")
+        json_out = os.path.join(self.tmp, "bear_out.json")
+        md_out = os.path.join(self.tmp, "bear_out.md")
+        with open(cache_p, "w", encoding="utf-8") as f:
+            json.dump({
+                "prices": {c: {d: [px, 1_000_000, px * 1_000_000] for d, px in pmap.items()} for c, pmap in ds.prices.items()},
+                "taiex": ds.taiex,
+                "dividends": [list(ev) for ev in ds.dividends],
+                "fred": ds.macro,
+            }, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = ppb.main(["--cache", cache_p, "--start", dates[30], "--end", dates[-1], "--bear-stress", "--json-out", json_out, "--md-out", md_out])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(json_out))
+        self.assertTrue(os.path.exists(md_out))
+
+
 if __name__ == "__main__":
     unittest.main()

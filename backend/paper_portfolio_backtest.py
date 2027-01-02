@@ -117,8 +117,57 @@ class BacktestDataset:
 
 
 @dataclass
+class BearCashValveConfig:
+    """v2.1 熊市現金閥設定（平時 100% 滿倉；明確熊市切出目標真現金；止穩遲滯回補至 100%）。"""
+
+    target_cash_pct: float = 20.0
+    open_regime_score: float = -0.55
+    open_bias60_pct: float = -6.0
+    open_vix: float = 25.0
+    close_regime_score: float = -0.15
+    close_vix: float = 22.0
+    close_require_above_ma20: bool = True
+    close_require_above_ma60: bool = True
+    label: str = "standard"
+
+
+BEAR_VALVE_THRESHOLD_PRESETS = {
+    "strict": {
+        "label": "嚴格門檻(晚開早關)",
+        "open_regime_score": -0.65,
+        "open_bias60_pct": -8.0,
+        "open_vix": 28.0,
+        "close_regime_score": -0.25,
+        "close_vix": 24.0,
+    },
+    "standard": {
+        "label": "標準門檻(預設)",
+        "open_regime_score": -0.55,
+        "open_bias60_pct": -6.0,
+        "open_vix": 25.0,
+        "close_regime_score": -0.15,
+        "close_vix": 22.0,
+    },
+    "loose": {
+        "label": "寬鬆門檻(早開晚關)",
+        "open_regime_score": -0.45,
+        "open_bias60_pct": -4.5,
+        "open_vix": 22.0,
+        "close_regime_score": -0.05,
+        "close_vix": 20.0,
+    },
+}
+
+DEFAULT_5Y_SEGMENTS = (
+    ("2022_bear", "2022 熊市年", "2022-01-01", "2022-12-31"),
+    ("2023_recovery", "2023 復甦年", "2023-01-01", "2023-12-31"),
+    ("2024_2026_bull_pullback", "2024–2026 多頭＋急跌期", "2024-01-01", "2026-12-31"),
+)
+
+
+@dataclass
 class V2PolicyConfig:
-    """Candidate v2 彈性滿倉輪動策略參數。"""
+    """Candidate v2 / v2.1 彈性滿倉輪動策略參數。"""
 
     band_profile: str = "standard"
     custom_bands: dict = None
@@ -132,6 +181,8 @@ class V2PolicyConfig:
     high_div_split: tuple = (("00713", 0.60), ("0056", 0.40))
     defensive_high_div_ticker: str = "00713"
     min_leg_amount_twd: float = 5_000.0
+    include_foreign_flow: bool = True
+    bear_cash_valve: BearCashValveConfig = None
 
     def resolved_bands(self):
         if self.custom_bands:
@@ -139,6 +190,40 @@ class V2PolicyConfig:
         if self.band_profile not in BAND_PROFILES:
             raise ValueError(f"不支援的 band_profile：{self.band_profile!r}")
         return copy.deepcopy(BAND_PROFILES[self.band_profile])
+
+
+def make_production_v2_policy(band_profile="standard", bear_cash_valve=None):
+    """建立與現行上線 v2 預設一致的政策（CD30 / Min60k / 6% / Div3k / 00713 70% + 0056 30%）。"""
+    return V2PolicyConfig(
+        band_profile=band_profile,
+        cooldown_trading_days=30,
+        min_trade_amount_twd=60_000.0,
+        min_drift_pct=6.0,
+        dividend_reinvest_threshold_twd=3_000.0,
+        tsmc_soft_warning_pct=45.0,
+        high_div_split=(("00713", 0.70), ("0056", 0.30)),
+        include_foreign_flow=False,
+        bear_cash_valve=bear_cash_valve,
+    )
+
+
+def make_bear_valve_config(target_cash_pct=20.0, preset="standard", **overrides):
+    """依預設門檻檔位（strict / standard / loose）建立 BearCashValveConfig。"""
+    if preset not in BEAR_VALVE_THRESHOLD_PRESETS:
+        raise ValueError(f"不支援的 bear valve preset：{preset!r}")
+    p = BEAR_VALVE_THRESHOLD_PRESETS[preset]
+    cfg = BearCashValveConfig(
+        target_cash_pct=float(target_cash_pct),
+        open_regime_score=float(p["open_regime_score"]),
+        open_bias60_pct=float(p["open_bias60_pct"]),
+        open_vix=float(p["open_vix"]),
+        close_regime_score=float(p["close_regime_score"]),
+        close_vix=float(p["close_vix"]),
+        label=f"{preset}({p['label']})",
+    )
+    for k, v in overrides.items():
+        setattr(cfg, k, v)
+    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -1026,6 +1111,267 @@ def _estimate_category_weights(ledger, ref_prices):
     return cat_w, cat_mv, ticker_mv, est_nav
 
 
+def evaluate_bear_valve_state(currently_open, regime_score, taiex_closes, vix_val, valve_cfg):
+    """
+    嚴格無未來資料（僅用 < d_t 序列）判斷 v2.1 熊市現金閥開關與遲滯回補狀態。
+    回傳 (new_open: bool, changed: bool, trigger_reason: str, diag: dict)。
+    """
+    tx = [float(x) for x in (taiex_closes or []) if safe_float(x) and float(x) > 0]
+    last_tx = tx[-1] if tx else None
+    ma20 = (sum(tx[-20:]) / 20.0) if len(tx) >= 20 else None
+    ma60 = (sum(tx[-60:]) / 60.0) if len(tx) >= 60 else None
+    bias60_pct = round((last_tx / ma60 - 1.0) * 100.0, 2) if (last_tx and ma60) else None
+    above_ma20 = bool(last_tx >= ma20) if (last_tx is not None and ma20 is not None) else False
+    above_ma60 = bool(last_tx >= ma60) if (last_tx is not None and ma60 is not None) else False
+    vix_num = safe_float(vix_val)
+
+    diag = {
+        "taiex_bias60_pct": bias60_pct,
+        "vix": round(vix_num, 2) if vix_num is not None else None,
+        "taiex_above_ma20": above_ma20,
+        "taiex_above_ma60": above_ma60,
+    }
+
+    if valve_cfg is None or float(valve_cfg.target_cash_pct) <= 0.0:
+        return False, False, "", diag
+
+    reg = float(regime_score)
+    if not currently_open:
+        reasons = []
+        if reg <= float(valve_cfg.open_regime_score):
+            reasons.append(f"regime={reg:+.2f}<={valve_cfg.open_regime_score:+.2f}")
+        if (
+            bias60_pct is not None
+            and vix_num is not None
+            and bias60_pct <= float(valve_cfg.open_bias60_pct)
+            and vix_num >= float(valve_cfg.open_vix)
+        ):
+            reasons.append(f"bias60={bias60_pct:+.2f}%<={valve_cfg.open_bias60_pct:+.1f}%&VIX={vix_num:.1f}>={valve_cfg.open_vix:.1f}")
+        if reasons:
+            return True, True, " / ".join(reasons), diag
+        return False, False, "", diag
+
+    # 已在熊市現金閥開啟狀態：檢查遲滯止穩關閥條件
+    reasons = []
+    if reg >= float(valve_cfg.close_regime_score):
+        reasons.append(f"regime={reg:+.2f}>={valve_cfg.close_regime_score:+.2f}")
+    ma_ready = (ma20 is not None or not valve_cfg.close_require_above_ma20) and (
+        ma60 is not None or not valve_cfg.close_require_above_ma60
+    )
+    ma_ok = (above_ma20 if valve_cfg.close_require_above_ma20 else True) and (
+        above_ma60 if valve_cfg.close_require_above_ma60 else True
+    )
+    if vix_num is not None and vix_num < float(valve_cfg.close_vix) and ma_ready and ma_ok:
+        reasons.append(f"VIX={vix_num:.1f}<{valve_cfg.close_vix:.1f}&TAIEX站回MA20/MA60")
+    if reasons:
+        return False, True, " / ".join(reasons), diag
+    return True, False, "", diag
+
+
+def _split_adjusted_return_between(dataset, ticker, open_date, close_date):
+    """計算區間 [open_date, close_date] 之分割還原價格報酬率（%），無法取得時回傳 None。"""
+    pmap = (dataset.prices or {}).get(ticker) or {}
+    if not pmap:
+        return None
+    ordered = sorted(pmap.keys())
+    idx_o = bisect.bisect_right(ordered, open_date) - 1
+    idx_c = bisect.bisect_right(ordered, close_date) - 1
+    if idx_o < 0 or idx_c < 0:
+        return None
+    d_o = ordered[idx_o]
+    d_c = ordered[idx_c]
+    p_o = float(pmap[d_o])
+    p_c = float(pmap[d_c])
+    if p_o <= 0 or p_c <= 0:
+        return None
+    mult = 1.0
+    for code, sdate, ratio in (dataset.splits or ()):
+        if str(code).upper() == str(ticker).upper() and d_o < str(sdate)[:10] <= d_c and float(ratio) > 0:
+            mult *= float(ratio)
+    return round(((p_c * mult) / p_o - 1.0) * 100.0, 2)
+
+
+def _taiex_return_between(dataset, open_date, close_date):
+    """計算區間 [open_date, close_date] 加權指數漲跌幅（%）。"""
+    tx = dataset.taiex or {}
+    if not tx:
+        return None
+    ordered = sorted(tx.keys())
+    idx_o = bisect.bisect_right(ordered, open_date) - 1
+    idx_c = bisect.bisect_right(ordered, close_date) - 1
+    if idx_o < 0 or idx_c < 0:
+        return None
+    v_o = float(tx[ordered[idx_o]])
+    v_c = float(tx[ordered[idx_c]])
+    if v_o <= 0 or v_c <= 0:
+        return None
+    return round((v_c / v_o - 1.0) * 100.0, 2)
+
+
+def _deploy_cash_to_targets(ledger, d, day_px, cat_targets, t_targets, ref_prices, deploy_budget, reason_prefix, tag):
+    """將 deploy_budget（不超過可用現金）投入欠配分類，並以零股清掃尾數。"""
+    budget = min(float(deploy_budget or 0.0), ledger.cash_twd)
+    if budget <= 0 or not t_targets:
+        return False
+    _cur_w, cat_mv, ticker_mv, est_nav = _estimate_category_weights(ledger, ref_prices)
+    deficits = {}
+    for c in ("market_cap", "semi_core", "high_div"):
+        deficits[c] = max(0.0, est_nav * (float(cat_targets.get(c, 0.0)) / 100.0) - cat_mv.get(c, 0.0))
+    buyable_cats = [
+        c for c in ("market_cap", "semi_core", "high_div")
+        if any(code in day_px and _category_of_v2(code) == c for code in t_targets)
+    ]
+    if not buyable_cats:
+        return False
+
+    pos_def = {c: deficits[c] for c in buyable_cats if deficits[c] > 1.0}
+    if pos_def:
+        tot_def = sum(pos_def.values())
+        cat_allocs = [(c, budget * (pos_def[c] / tot_def)) for c in sorted(pos_def, key=lambda k: pos_def[k], reverse=True)]
+    else:
+        tot_w = sum(float(cat_targets.get(c, 0.0)) for c in buyable_cats)
+        cat_allocs = [
+            (c, budget * (float(cat_targets.get(c, 0.0)) / tot_w) if tot_w > 0 else budget / len(buyable_cats))
+            for c in sorted(buyable_cats, key=lambda k: float(cat_targets.get(k, 0.0)), reverse=True)
+        ]
+
+    bought_any = False
+    rem_budget = budget
+    for cat, cat_b in cat_allocs:
+        alloc = min(cat_b, rem_budget, ledger.cash_twd)
+        if alloc < 100.0:
+            continue
+        cands = [code for code in t_targets if _category_of_v2(code) == cat and code in day_px]
+        if not cands:
+            continue
+        # 類內依各標的欠配金額分配（如 00713 / 0056 雙檔高股息）
+        sub_gaps = []
+        for code in cands:
+            g = max(0.0, est_nav * (float(t_targets.get(code, 0.0)) / 100.0) - ticker_mv.get(code, 0.0))
+            sub_gaps.append((g, float(t_targets.get(code, 0.0)), code))
+        pos_sub = [x for x in sub_gaps if x[0] > 1.0]
+        if len(pos_sub) >= 2 and alloc >= 10_000.0:
+            sg_sum = sum(x[0] for x in pos_sub)
+            picks = [(code, alloc * (g / sg_sum)) for g, _w, code in sorted(pos_sub, reverse=True)]
+        else:
+            sub_gaps.sort(reverse=True)
+            picks = [(sub_gaps[0][2], alloc)]
+        for pick, p_budget in picks:
+            px = day_px[pick]
+            qty = _max_affordable_odd_shares(pick, min(p_budget, rem_budget), ledger.cash_twd, px, ledger.fee_config)
+            if qty >= 1:
+                rec = ledger.execute_order(
+                    d, "BUY", pick, qty, px,
+                    reason=f"{reason_prefix}買進{cat}({pick})",
+                    tag=tag,
+                )
+                rem_budget = max(0.0, rem_budget - (rec["gross_amount"] + rec["fee"]))
+                bought_any = True
+
+    # 尾數清掃（僅限 deploy_budget 內）
+    for _ in range(4):
+        if rem_budget < 50.0 or ledger.cash_twd < 50.0:
+            break
+        cur_w, _cmv, _tmv, _nv = _estimate_category_weights(ledger, day_px)
+        rem_gaps = sorted(
+            [(float(cat_targets.get(c, 0.0)) - cur_w.get(c, 0.0), c) for c in buyable_cats],
+            reverse=True,
+        )
+        swept = False
+        for _g, cat in rem_gaps:
+            cands = [code for code in t_targets if _category_of_v2(code) == cat and code in day_px]
+            if not cands:
+                continue
+            pick = cands[0]
+            px = day_px[pick]
+            qty = _max_affordable_odd_shares(pick, rem_budget, ledger.cash_twd, px, ledger.fee_config)
+            if qty >= 1:
+                rec = ledger.execute_order(
+                    d, "BUY", pick, qty, px,
+                    reason=f"{reason_prefix}零頭清掃補買{cat}({pick})",
+                    tag=tag,
+                )
+                rem_budget = max(0.0, rem_budget - (rec["gross_amount"] + rec["fee"]))
+                bought_any = True
+                swept = True
+                break
+        if not swept:
+            break
+    return bought_any
+
+
+def _raise_cash_for_bear_valve(ledger, d, day_px, eff_cat_targets, t_targets, ref_prices, target_cash_twd, pol, trigger_reason):
+    """
+    熊市現金閥開啟時籌措真現金至 target_cash_twd：
+    1. 優先賣出高於縮放後目標權重的超配分類，順位為成長部位優先（semi_core -> market_cap -> high_div）；
+    2. 若因部分分類原本欠配或停牌仍不足目標現金水位，則依同順位自剩餘可交易持倉補賣至目標水位。
+    """
+    _cur_w, cat_mv, ticker_mv, est_nav = _estimate_category_weights(ledger, ref_prices)
+    cash_need = max(0.0, float(target_cash_twd) - ledger.cash_twd)
+    if cash_need < pol.min_leg_amount_twd:
+        return False
+
+    priority_cats = ("semi_core", "market_cap", "high_div")
+    sold_any = False
+    fee_tax_gross_up = 1.0022  # 預留約 0.22% 手續費＋ETF 證交稅以貼近目標淨現金
+
+    # Pass 1：優先減碼相對於縮放後目標之超配部位（成長部位優先）
+    for cat in priority_cats:
+        rem_need = max(0.0, float(target_cash_twd) - ledger.cash_twd)
+        if rem_need < pol.min_leg_amount_twd:
+            break
+        scaled_t_mv = est_nav * (float(eff_cat_targets.get(cat, 0.0)) / 100.0)
+        excess = max(0.0, cat_mv.get(cat, 0.0) - scaled_t_mv)
+        sell_target = min(excess, rem_need * fee_tax_gross_up)
+        if sell_target < pol.min_leg_amount_twd:
+            continue
+        cat_holdings = [c for c in ledger.holdings if _category_of_v2(c) == cat and c in day_px]
+        cat_holdings.sort(
+            key=lambda c: ticker_mv.get(c, 0.0) - est_nav * (float(t_targets.get(c, 0.0)) / 100.0),
+            reverse=True,
+        )
+        rem_cat_sell = sell_target
+        for code in cat_holdings:
+            if rem_cat_sell < pol.min_leg_amount_twd:
+                break
+            px = day_px[code]
+            held = int(ledger.holdings[code]["shares"])
+            qty = min(held, int(rem_cat_sell // px))
+            if qty >= 1:
+                rec = ledger.execute_order(
+                    d, "SELL", code, qty, px,
+                    reason=f"v2.1熊市現金閥開閥({trigger_reason})優先減碼超配{cat}",
+                    tag="bear_valve_open",
+                )
+                rem_cat_sell -= rec["gross_amount"]
+                sold_any = True
+
+    # Pass 2：若仍低於目標現金水位，依成長優先順位等比或依序補足剩餘現金缺口
+    rem_need = max(0.0, float(target_cash_twd) - ledger.cash_twd)
+    if rem_need >= pol.min_leg_amount_twd:
+        for cat in priority_cats:
+            rem_need = max(0.0, float(target_cash_twd) - ledger.cash_twd)
+            if rem_need < pol.min_leg_amount_twd:
+                break
+            cat_holdings = [c for c in ledger.holdings if _category_of_v2(c) == cat and c in day_px]
+            cat_holdings.sort(key=lambda c: int(ledger.holdings[c]["shares"]) * day_px[c], reverse=True)
+            for code in cat_holdings:
+                rem_need = max(0.0, float(target_cash_twd) - ledger.cash_twd)
+                if rem_need < pol.min_leg_amount_twd:
+                    break
+                px = day_px[code]
+                held = int(ledger.holdings[code]["shares"])
+                qty = min(held, int((rem_need * fee_tax_gross_up) // px))
+                if qty >= 1:
+                    ledger.execute_order(
+                        d, "SELL", code, qty, px,
+                        reason=f"v2.1熊市現金閥開閥補齊目標現金({cat})",
+                        tag="bear_valve_open",
+                    )
+                    sold_any = True
+    return sold_any
+
+
 def run_candidate_v2(
     dataset,
     policy=None,
@@ -1036,6 +1382,7 @@ def run_candidate_v2(
 ):
     pol = policy or V2PolicyConfig()
     bands = pol.resolved_bands()
+    valve_cfg = pol.bear_cash_valve if (pol.bear_cash_valve and float(pol.bear_cash_valve.target_cash_pct) > 0.0) else None
     dates = _select_backtest_dates(dataset, start_date=start_date, end_date=end_date)
     pit = _PointInTimeIndex(dataset)
     ledger = _SimLedger(
@@ -1047,15 +1394,61 @@ def run_candidate_v2(
 
     last_rebal_idx = -10_000
     entered = False
+    valve_open = False
+    valve_events = []
+    active_episode = None
 
     for idx, d in enumerate(dates):
         day_px = _day_prices_map(dataset, d)
         ledger.apply_splits_for_day(d, dataset.splits, day_px)
         ledger.apply_dividends_for_day(d, dataset.dividends)
 
-        # 1. 嚴格無未來資料計算當日目標權重（僅用 < d 資料）
-        sig = compute_regime_signal(pit, d, policy=pol)
+        # 1. 嚴格無未來資料計算當日目標權重與熊市現金閥狀態（僅用 < d 資料）
+        sig = compute_regime_signal(pit, d, policy=pol, include_foreign_flow=pol.include_foreign_flow)
         cat_targets = compute_dynamic_target_weights(sig["regime_score"], sig["semi_tilt"], bands)
+
+        valve_changed = False
+        valve_trigger = ""
+        valve_diag = None
+        if valve_cfg is not None:
+            tx_before = [c for _dt, c in pit.taiex_before(d, limit=80)]
+            vix_pts = pit.macro_before("VIXCLS", d, limit=1)
+            vix_val = vix_pts[-1][1] if vix_pts else None
+            new_open, valve_changed, valve_trigger, valve_diag = evaluate_bear_valve_state(
+                valve_open, sig["regime_score"], tx_before, vix_val, valve_cfg
+            )
+            valve_open = new_open
+            if valve_changed and valve_open:
+                active_episode = {
+                    "episode": len(valve_events) + 1,
+                    "open_date": d,
+                    "open_idx": idx,
+                    "open_trigger": valve_trigger,
+                    "open_regime_score": sig["regime_score"],
+                    "open_bias60_pct": valve_diag["taiex_bias60_pct"],
+                    "open_vix": valve_diag["vix"],
+                    "close_date": None,
+                    "close_idx": None,
+                    "close_trigger": None,
+                    "close_regime_score": None,
+                    "close_bias60_pct": None,
+                    "close_vix": None,
+                    "holding_trading_days": 0,
+                }
+                valve_events.append(active_episode)
+            elif valve_changed and (not valve_open) and active_episode is not None:
+                active_episode["close_date"] = d
+                active_episode["close_idx"] = idx
+                active_episode["close_trigger"] = valve_trigger
+                active_episode["close_regime_score"] = sig["regime_score"]
+                active_episode["close_bias60_pct"] = valve_diag["taiex_bias60_pct"]
+                active_episode["close_vix"] = valve_diag["vix"]
+                active_episode["holding_trading_days"] = idx - active_episode["open_idx"]
+                active_episode = None
+
+        cur_target_cash_pct = float(valve_cfg.target_cash_pct) if (valve_cfg is not None and valve_open) else 0.0
+        equity_scale = (100.0 - cur_target_cash_pct) / 100.0
+        eff_cat_targets = {c: round(float(w) * equity_scale, 4) for c, w in cat_targets.items()}
 
         # 參考前收盤價（嚴格 < d）供訊號與偏離判定；若某標的尚無前收盤則用持倉 last_price
         ref_prices = {}
@@ -1066,12 +1459,11 @@ def run_candidate_v2(
 
         rebalanced_today = False
 
-        # 2. 首日 100% 滿倉建倉
+        # 2. 首日建倉（一般為 100% 滿倉；若首日現金閥已開啟則保留 target_cash_pct 現金）
         if not entered:
             t_targets = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
             if t_targets:
-                # 預留極小手續費緩衝並依序買進，最後再將零頭補買最欠配標的
-                base_cap = ledger.cash_twd
+                base_cap = ledger.cash_twd * equity_scale
                 ordered_t = sorted(t_targets.items(), key=lambda x: x[1], reverse=True)
                 for code, tw in ordered_t:
                     px = day_px.get(code)
@@ -1082,16 +1474,20 @@ def run_candidate_v2(
                     if qty >= 1:
                         ledger.execute_order(
                             d, "BUY", code, qty, px,
-                            reason=f"v2首日滿倉建倉(目標{tw:.1f}%｜訊號{sig['regime_score']:+.2f})",
+                            reason=f"v2首日滿倉建倉(目標{tw * equity_scale:.1f}%｜訊號{sig['regime_score']:+.2f})",
                             tag="initial_entry",
                         )
-                # 尾數清掃：若餘額仍可買進 >= 1 股最欠配標的，繼續滿倉不留多餘現金
+                # 尾數清掃：僅動用超過目標現金水位之餘額
+                target_cash_init = ledger.initial_capital * (cur_target_cash_pct / 100.0)
                 for _ in range(4):
                     if not ledger.holdings:
                         break
-                    cur_w, _cmv, _tmv, nav_now = _estimate_category_weights(ledger, day_px)
+                    avail_sweep = max(0.0, ledger.cash_twd - target_cash_init)
+                    if avail_sweep < 50.0:
+                        break
+                    cur_w, _cmv, _tmv, _nav_now = _estimate_category_weights(ledger, day_px)
                     deficits = sorted(
-                        [(cat_targets[cat] - cur_w[cat], cat) for cat in ("market_cap", "semi_core", "high_div")],
+                        [(eff_cat_targets[cat] - cur_w[cat], cat) for cat in ("market_cap", "semi_core", "high_div")],
                         reverse=True,
                     )
                     bought_more = False
@@ -1100,7 +1496,7 @@ def run_candidate_v2(
                         if not cands:
                             continue
                         pick = cands[0]
-                        qty = _max_affordable_odd_shares(pick, ledger.cash_twd, ledger.cash_twd, day_px[pick], ledger.fee_config)
+                        qty = _max_affordable_odd_shares(pick, avail_sweep, ledger.cash_twd, day_px[pick], ledger.fee_config)
                         if qty >= 1:
                             ledger.execute_order(d, "BUY", pick, qty, day_px[pick], reason="v2首日零頭清掃滿倉", tag="initial_entry")
                             bought_more = True
@@ -1112,11 +1508,37 @@ def run_candidate_v2(
                     last_rebal_idx = idx
                     rebalanced_today = True
 
+        # 2.5 熊市現金閥開關事件（即時執行，不受 30 日常規換倉冷卻限制）
+        if entered and (not rebalanced_today) and valve_cfg is not None and valve_changed:
+            _cur_w, _cmv, _tmv, est_nav = _estimate_category_weights(ledger, ref_prices)
+            t_targets_eq = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
+            if valve_open:
+                target_cash_twd = est_nav * (cur_target_cash_pct / 100.0)
+                t_targets_scaled = {c: w * equity_scale for c, w in t_targets_eq.items()}
+                sold_valve = _raise_cash_for_bear_valve(
+                    ledger, d, day_px, eff_cat_targets, t_targets_scaled, ref_prices,
+                    target_cash_twd, pol, valve_trigger,
+                )
+                if sold_valve:
+                    last_rebal_idx = idx
+                    rebalanced_today = True
+            else:
+                # 關閥回補：免冷卻期立即將可用現金全數投入至 100% 目標配置
+                bought_valve = _deploy_cash_to_targets(
+                    ledger, d, day_px, cat_targets, t_targets_eq, ref_prices,
+                    ledger.cash_twd, f"v2.1熊市現金閥關閥止穩回補({valve_trigger})，",
+                    tag="bear_valve_close",
+                )
+                if bought_valve:
+                    last_rebal_idx = idx
+                    rebalanced_today = True
+
         # 3. 後續交易日：冷卻期滿且達偏離與最低換倉金額門檻 → 同日一賣一買零現金換股
         if entered and not rebalanced_today:
             # 用 < d 價格估算現行權重（零未來資料觸發判定）
             cur_cat_w, cat_mv, ticker_mv, est_nav = _estimate_category_weights(ledger, ref_prices)
-            cat_drift = {c: cat_targets[c] - cur_cat_w[c] for c in ("market_cap", "semi_core", "high_div")}
+            target_cash_twd = est_nav * (cur_target_cash_pct / 100.0)
+            cat_drift = {c: eff_cat_targets[c] - cur_cat_w[c] for c in ("market_cap", "semi_core", "high_div")}
             max_drift = max(abs(v) for v in cat_drift.values())
             sell_need_twd = sum(max(0.0, (-cat_drift[c] / 100.0) * est_nav) for c in cat_drift)
             buy_need_twd = sum(max(0.0, (cat_drift[c] / 100.0) * est_nav) for c in cat_drift)
@@ -1136,7 +1558,8 @@ def run_candidate_v2(
                     c for c in over_cats
                     if any(code in day_px and _category_of_v2(code) == c for code in ledger.holdings)
                 ]
-                t_targets = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
+                t_targets_eq = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
+                t_targets = {c: w * equity_scale for c, w in t_targets_eq.items()}
                 buyable_under = [
                     c for c in under_cats
                     if any(code in day_px and _category_of_v2(code) == c for code in t_targets)
@@ -1166,19 +1589,20 @@ def run_candidate_v2(
                             if qty >= 1:
                                 rec = ledger.execute_order(
                                     d, "SELL", code, qty, px,
-                                    reason=f"v2零現金換股賣超配{cat}(現{cur_cat_w[cat]:.1f}%->目標{cat_targets[cat]:.1f}%｜訊號{sig['regime_score']:+.2f})",
+                                    reason=f"v2零現金換股賣超配{cat}(現{cur_cat_w[cat]:.1f}%->目標{eff_cat_targets[cat]:.1f}%｜訊號{sig['regime_score']:+.2f})",
                                     tag="rebalance",
                                 )
                                 rem_sell -= rec["gross_amount"]
                                 sold_any = True
 
-                    # Step 3b: 同日立即將賣出淨所得＋可用現金全數買進欠配類別
-                    if sold_any and ledger.cash_twd > 0:
-                        avail_for_buy = ledger.cash_twd
+                    # Step 3b: 同日立即將超過目標現金水位之賣出淨所得全數買進欠配類別
+                    avail_for_buy = max(0.0, ledger.cash_twd - target_cash_twd)
+                    if sold_any and avail_for_buy > 0:
+                        rem_buy_budget = avail_for_buy
                         total_under_gap = sum((cat_drift[c] / 100.0) * est_nav for c in buyable_under)
                         for cat in sorted(buyable_under, key=lambda c: cat_drift[c], reverse=True):
                             share_ratio = ((cat_drift[cat] / 100.0) * est_nav / total_under_gap) if total_under_gap > 0 else (1.0 / len(buyable_under))
-                            cat_budget = min(avail_for_buy * share_ratio, ledger.cash_twd)
+                            cat_budget = min(avail_for_buy * share_ratio, rem_buy_budget, ledger.cash_twd)
                             cands = [code for code in t_targets if _category_of_v2(code) == cat and code in day_px]
                             # 類內挑最欠配標的買進
                             cands.sort(
@@ -1191,18 +1615,20 @@ def run_candidate_v2(
                             px = day_px[pick]
                             qty = _max_affordable_odd_shares(pick, cat_budget, ledger.cash_twd, px, ledger.fee_config)
                             if qty >= 1:
-                                ledger.execute_order(
+                                rec = ledger.execute_order(
                                     d, "BUY", pick, qty, px,
-                                    reason=f"v2同日零現金換股買欠配{cat}(現{cur_cat_w[cat]:.1f}%->目標{cat_targets[cat]:.1f}%)",
+                                    reason=f"v2同日零現金換股買欠配{cat}(現{cur_cat_w[cat]:.1f}%->目標{eff_cat_targets[cat]:.1f}%)",
                                     tag="rebalance",
                                 )
+                                rem_buy_budget = max(0.0, rem_buy_budget - (rec["gross_amount"] + rec["fee"]))
 
-                        # 掃淨換股後零頭現金買進最欠配標的
+                        # 掃淨換股後零頭現金買進最欠配標的（仍保留目標熊市現金）
                         top_under = max(buyable_under, key=lambda c: cat_drift[c])
                         cands = [code for code in t_targets if _category_of_v2(code) == top_under and code in day_px]
-                        if cands:
+                        sweep_cap = max(0.0, ledger.cash_twd - target_cash_twd)
+                        if cands and sweep_cap > 0:
                             pick = cands[0]
-                            qty = _max_affordable_odd_shares(pick, ledger.cash_twd, ledger.cash_twd, day_px[pick], ledger.fee_config)
+                            qty = _max_affordable_odd_shares(pick, sweep_cap, ledger.cash_twd, day_px[pick], ledger.fee_config)
                             if qty >= 1:
                                 ledger.execute_order(
                                     d, "BUY", pick, qty, day_px[pick],
@@ -1213,9 +1639,11 @@ def run_candidate_v2(
                         last_rebal_idx = idx
                         rebalanced_today = True
 
-            # 4. 股息／零頭達門檻即以盤中零股再投入最欠配類別（不受再平衡冷卻期限制）
-            if (not rebalanced_today) and ledger.cash_twd >= float(pol.dividend_reinvest_threshold_twd):
-                t_targets = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
+            # 4. 股息／零頭達門檻即以盤中零股再投入最欠配類別（不受再平衡冷卻期限制；開閥時僅投入超出目標現金之餘額）
+            deployable_div_cash = max(0.0, ledger.cash_twd - target_cash_twd)
+            if (not rebalanced_today) and deployable_div_cash >= float(pol.dividend_reinvest_threshold_twd):
+                t_targets_eq = _ticker_targets_from_category_weights(cat_targets, day_px, pol, sig["regime_score"])
+                t_targets = {c: w * equity_scale for c, w in t_targets_eq.items()}
                 # 按類別缺口排序找最欠配且可交易的標的
                 for _cat_gap, cat in sorted(((cat_drift[c], c) for c in cat_drift), reverse=True):
                     cands = [code for code in t_targets if _category_of_v2(code) == cat and code in day_px]
@@ -1227,7 +1655,7 @@ def run_candidate_v2(
                     )
                     pick = cands[0]
                     px = day_px[pick]
-                    qty = _max_affordable_odd_shares(pick, ledger.cash_twd, ledger.cash_twd, px, ledger.fee_config)
+                    qty = _max_affordable_odd_shares(pick, deployable_div_cash, ledger.cash_twd, px, ledger.fee_config)
                     if qty >= 1:
                         ledger.execute_order(
                             d, "BUY", pick, qty, px,
@@ -1236,19 +1664,77 @@ def run_candidate_v2(
                         )
                         break
 
-        ledger.mark_to_market(
-            d,
-            day_px,
-            extra={
-                "regime_score": sig["regime_score"],
-                "semi_tilt": sig["semi_tilt"],
-                "target_weights": cat_targets,
+        extra_rec = {
+            "regime_score": sig["regime_score"],
+            "semi_tilt": sig["semi_tilt"],
+            "target_weights": eff_cat_targets if valve_cfg is not None else cat_targets,
+        }
+        if valve_cfg is not None:
+            extra_rec.update({
+                "valve_open": valve_open,
+                "target_cash_pct": cur_target_cash_pct,
+                "taiex_bias60_pct": valve_diag["taiex_bias60_pct"],
+                "vix": valve_diag["vix"],
+                "taiex_above_ma20": valve_diag["taiex_above_ma20"],
+                "taiex_above_ma60": valve_diag["taiex_above_ma60"],
+            })
+        ledger.mark_to_market(d, day_px, extra=extra_rec)
+
+    # 若回測結束時現金閥仍處於開啟狀態，結算其停留日數與區間漲跌幅
+    if active_episode is not None and dates:
+        active_episode["holding_trading_days"] = (len(dates) - 1) - active_episode["open_idx"]
+        active_episode["close_trigger"] = "end_of_backtest(未關閥)"
+
+    daily_by_date = {r["date"]: r for r in ledger.daily_records}
+    for ep in valve_events:
+        o_d = ep["open_date"]
+        c_d = ep["close_date"] or (dates[-1] if dates else o_d)
+        ep["eval_end_date"] = c_d
+        ep["taiex_return_pct"] = _taiex_return_between(dataset, o_d, c_d)
+        ep["bench_0050_price_return_pct"] = _split_adjusted_return_between(dataset, BENCHMARK_TICKER, o_d, c_d)
+        o_nav = daily_by_date.get(o_d, {}).get("nav")
+        c_nav = daily_by_date.get(c_d, {}).get("nav")
+        ep["portfolio_return_pct"] = round((c_nav / o_nav - 1.0) * 100.0, 2) if (o_nav and c_nav) else None
+        tx_ret = ep["taiex_return_pct"]
+        if tx_ret is None:
+            ep["verdict"] = "無大盤資料"
+        elif tx_ret <= -1.0:
+            ep["verdict"] = "避開下跌"
+        elif tx_ret >= 1.0:
+            ep["verdict"] = "賣低買高/洗盤"
+        else:
+            ep["verdict"] = "橫盤震盪"
+
+    valve_meta = {}
+    if valve_cfg is not None:
+        v_open_days = sum(1 for r in ledger.daily_records if r.get("valve_open"))
+        valve_meta = {
+            "bear_cash_valve": {
+                "target_cash_pct": float(valve_cfg.target_cash_pct),
+                "label": valve_cfg.label,
+                "open_regime_score": float(valve_cfg.open_regime_score),
+                "open_bias60_pct": float(valve_cfg.open_bias60_pct),
+                "open_vix": float(valve_cfg.open_vix),
+                "close_regime_score": float(valve_cfg.close_regime_score),
+                "close_vix": float(valve_cfg.close_vix),
             },
+            "valve_trigger_count": len(valve_events),
+            "valve_open_days": v_open_days,
+            "valve_open_pct_of_days": round(v_open_days / len(ledger.daily_records) * 100.0, 2) if ledger.daily_records else 0.0,
+        }
+
+    strat_id = f"candidate_v2_1_cash{int(round(valve_cfg.target_cash_pct))}" if valve_cfg is not None else "candidate_v2"
+    if valve_cfg is not None:
+        strat_name = (
+            f"Candidate v2.1｜熊市現金閥({int(round(valve_cfg.target_cash_pct))}%現金/"
+            f"{pol.band_profile}/CD{pol.cooldown_trading_days}/Min{int(pol.min_trade_amount_twd/1000)}k)"
         )
+    else:
+        strat_name = f"Candidate v2｜彈性滿倉輪動({pol.band_profile}/CD{pol.cooldown_trading_days}/Min{int(pol.min_trade_amount_twd/1000)}k)"
 
     summary = summarize_backtest_result(
-        "candidate_v2",
-        f"Candidate v2｜彈性滿倉輪動({pol.band_profile}/CD{pol.cooldown_trading_days}/Min{int(pol.min_trade_amount_twd/1000)}k)",
+        strat_id,
+        strat_name,
         ledger,
         tsmc_soft_warning_pct=pol.tsmc_soft_warning_pct,
         extra_meta={
@@ -1259,10 +1745,14 @@ def run_candidate_v2(
                 "min_drift_pct": pol.min_drift_pct,
                 "dividend_reinvest_threshold_twd": pol.dividend_reinvest_threshold_twd,
                 "tsmc_soft_warning_pct": pol.tsmc_soft_warning_pct,
-            }
+            },
+            **valve_meta,
         },
     )
-    return {"summary": summary, "daily": ledger.daily_records, "trades": ledger.trades}
+    out = {"summary": summary, "daily": ledger.daily_records, "trades": ledger.trades}
+    if valve_cfg is not None:
+        out["valve_events"] = valve_events
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1360,6 +1850,379 @@ def run_sensitivity_suite(
                               ("wide", "寬區間 (25-70 / 5-45 / 10-55)"))
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# 5 年分段拆解、官方快取合併與 v2.1 熊市現金閥壓力測試套件
+# ---------------------------------------------------------------------------
+def compute_segmented_metrics(daily_records, segments=DEFAULT_5Y_SEGMENTS, initial_capital=INITIAL_CAPITAL_TWD):
+    """
+    依指定區段 [(seg_id, label, start_iso, end_iso), ...] 計算各段報酬率、MDD 與平均現金水位。
+    區段基準淨值採該區段起始日前一交易日收盤淨值（首段採 initial_capital），
+    確保相鄰區段報酬率連乘等於全期累積報酬，且不遺漏區段首日跳空報酬。
+    """
+    recs = sorted(daily_records or [], key=lambda r: r["date"])
+    out = []
+    for seg_id, label, seg_start, seg_end in (segments or ()):
+        sub = [r for r in recs if seg_start <= r["date"] <= seg_end]
+        if not sub:
+            out.append({
+                "segment_id": seg_id,
+                "label": label,
+                "start_date": seg_start,
+                "end_date": seg_end,
+                "trading_days": 0,
+                "start_nav_twd": None,
+                "end_nav_twd": None,
+                "return_pct": None,
+                "mdd_pct": None,
+                "mdd_peak_date": None,
+                "mdd_trough_date": None,
+                "avg_cash_pct": None,
+                "valve_open_days": 0,
+            })
+            continue
+
+        prev_recs = [r for r in recs if r["date"] < seg_start]
+        base_nav = float(prev_recs[-1]["nav"]) if prev_recs else float(initial_capital)
+        base_date = prev_recs[-1]["date"] if prev_recs else sub[0]["date"]
+        end_nav = float(sub[-1]["nav"])
+        ret_pct = round((end_nav / base_nav - 1.0) * 100.0, 2) if base_nav > 0 else 0.0
+
+        peak = base_nav
+        peak_date = base_date
+        mdd = 0.0
+        mdd_peak_date = base_date
+        mdd_trough_date = sub[0]["date"]
+        for r in sub:
+            v = float(r["nav"])
+            if v > peak:
+                peak = v
+                peak_date = r["date"]
+            dd = (v / peak - 1.0) if peak > 0 else 0.0
+            if dd < mdd:
+                mdd = dd
+                mdd_peak_date = peak_date
+                mdd_trough_date = r["date"]
+
+        cash_vals = [float(r.get("cash_pct", 0.0)) for r in sub]
+        out.append({
+            "segment_id": seg_id,
+            "label": label,
+            "start_date": sub[0]["date"],
+            "end_date": sub[-1]["date"],
+            "trading_days": len(sub),
+            "start_nav_twd": round(base_nav, 2),
+            "end_nav_twd": round(end_nav, 2),
+            "return_pct": ret_pct,
+            "mdd_pct": round(mdd * 100.0, 2),
+            "mdd_peak_date": mdd_peak_date,
+            "mdd_trough_date": mdd_trough_date,
+            "avg_cash_pct": round(sum(cash_vals) / len(cash_vals), 2) if cash_vals else 0.0,
+            "valve_open_days": sum(1 for r in sub if r.get("valve_open")),
+        })
+    return out
+
+
+def merge_official_caches(cache_paths, output_path=None):
+    """
+    合併多份官方歷史快取 JSON（如 2021-10..2023-09 與 2023-10..2026-12），
+    執行去重與按日期排序（較晚路徑覆蓋同日重複資料），選擇性原子寫入 output_path。
+    """
+    prices = {}
+    taiex = {}
+    div_map = {}
+    fred = {}
+    foreign_flows = {}
+    failures = []
+    sources = []
+
+    for path in cache_paths:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        sources.append(os.path.basename(path))
+        for code, dmap in (raw.get("prices") or {}).items():
+            bucket = prices.setdefault(str(code).upper(), {})
+            for d, vals in (dmap or {}).items():
+                bucket[str(d)[:10]] = vals
+        for d, val in (raw.get("taiex") or {}).items():
+            if safe_float(val) is not None:
+                taiex[str(d)[:10]] = float(val)
+        for row in (raw.get("dividends") or []):
+            if len(row) >= 3 and safe_float(row[2]) is not None:
+                key = (str(row[0]).upper(), str(row[1])[:10])
+                div_map[key] = float(row[2])
+        for sid, dmap in (raw.get("fred") or {}).items():
+            bucket = fred.setdefault(str(sid), {})
+            for d, val in (dmap or {}).items():
+                if safe_float(val) is not None:
+                    bucket[str(d)[:10]] = float(val)
+        for d, val in (raw.get("foreign_flows") or {}).items():
+            if safe_float(val) is not None:
+                foreign_flows[str(d)[:10]] = float(val)
+        for fail in (raw.get("failures") or []):
+            failures.append(fail)
+
+    sorted_prices = {code: dict(sorted(dmap.items())) for code, dmap in sorted(prices.items())}
+    sorted_taiex = dict(sorted(taiex.items()))
+    sorted_divs = [[code, ex_d, amt] for (code, ex_d), amt in sorted(div_map.items(), key=lambda x: (x[0][1], x[0][0]))]
+    sorted_fred = {sid: dict(sorted(dmap.items())) for sid, dmap in sorted(fred.items())}
+    sorted_flows = dict(sorted(foreign_flows.items()))
+
+    coverage = {}
+    for code, dmap in sorted_prices.items():
+        ks = sorted(dmap.keys())
+        coverage[code] = {"days": len(ks), "start": ks[0] if ks else None, "end": ks[-1] if ks else None}
+    tx_ks = sorted(sorted_taiex.keys())
+    coverage["_TAIEX"] = {"days": len(tx_ks), "start": tx_ks[0] if tx_ks else None, "end": tx_ks[-1] if tx_ks else None}
+
+    merged = {
+        "meta": {
+            "merged_sources": sources,
+            "tickers": sorted(sorted_prices.keys()),
+            "coverage": coverage,
+            "dividends_count": len(sorted_divs),
+            "fred_series": {sid: {"days": len(m), "start": min(m) if m else None, "end": max(m) if m else None} for sid, m in sorted_fred.items()},
+        },
+        "prices": sorted_prices,
+        "taiex": sorted_taiex,
+        "dividends": sorted_divs,
+        "fred": sorted_fred,
+        "foreign_flows": sorted_flows,
+        "failures": failures,
+    }
+    if output_path:
+        parent = os.path.dirname(os.path.abspath(output_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = output_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(merged, f, ensure_ascii=False)
+        os.replace(tmp, output_path)
+    return merged
+
+
+def _enrich_valve_events_with_benchmarks(valve_events, bench_daily, v2_std_daily):
+    """為每筆現金閥觸發事件補上同期 0050 含息總報酬與 v2 標準滿倉報酬，便於量化評估是否真避開主跌段。"""
+    b_map = {r["date"]: float(r["nav"]) for r in (bench_daily or [])}
+    s_map = {r["date"]: float(r["nav"]) for r in (v2_std_daily or [])}
+    for ep in (valve_events or []):
+        o_d = ep["open_date"]
+        c_d = ep.get("eval_end_date") or ep.get("close_date") or o_d
+        if o_d in b_map and c_d in b_map and b_map[o_d] > 0:
+            ep["bench_0050_total_return_pct"] = round((b_map[c_d] / b_map[o_d] - 1.0) * 100.0, 2)
+        else:
+            ep["bench_0050_total_return_pct"] = None
+        if o_d in s_map and c_d in s_map and s_map[o_d] > 0:
+            ep["v2_standard_return_pct"] = round((s_map[c_d] / s_map[o_d] - 1.0) * 100.0, 2)
+            if ep.get("portfolio_return_pct") is not None:
+                ep["valve_net_effect_vs_v2_pct"] = round(ep["portfolio_return_pct"] - ep["v2_standard_return_pct"], 2)
+            else:
+                ep["valve_net_effect_vs_v2_pct"] = None
+        else:
+            ep["v2_standard_return_pct"] = None
+            ep["valve_net_effect_vs_v2_pct"] = None
+
+
+def run_v21_bear_stress_suite(
+    dataset,
+    start_date="2022-01-03",
+    end_date="2026-12-31",
+    initial_capital=INITIAL_CAPITAL_TWD,
+    fee_config=None,
+    segments=DEFAULT_5Y_SEGMENTS,
+):
+    """
+    執行完整 5 年（2022–2026）v2.1 熊市現金閥壓力測試套件：
+    1. Baseline A（0050 含息再投入）
+    2. v2 現行上線版（standard、100% 滿倉）
+    3. v2 寬區間版（wide、100% 滿倉）
+    4. v2.1-A 溫和熊市現金閥（20% 真現金、標準門檻）
+    5. v2.1-B 積極熊市現金閥（35% 真現金、標準門檻）
+    6. 門檻微調敏感度（strict / standard / loose × 20% 與 35%）
+    """
+    res_a = run_baseline_a(
+        dataset, start_date=start_date, end_date=end_date,
+        initial_capital=initial_capital, fee_config=fee_config,
+    )
+    b_cum = res_a["summary"]["cum_return_pct"]
+    b_cagr = res_a["summary"]["cagr_pct"]
+
+    def _run_v2(strat_key, display_name, pol):
+        r = run_candidate_v2(
+            dataset, policy=pol, start_date=start_date, end_date=end_date,
+            initial_capital=initial_capital, fee_config=fee_config,
+        )
+        r["summary"]["strategy_id"] = strat_key
+        r["summary"]["strategy_name"] = display_name
+        r["summary"]["alpha_vs_0050_pct"] = round(r["summary"]["cum_return_pct"] - b_cum, 2)
+        r["summary"]["cagr_alpha_vs_0050_pct"] = round(r["summary"]["cagr_pct"] - b_cagr, 2)
+        return r
+
+    res_std = _run_v2(
+        "v2_standard",
+        "v2 現行上線版｜standard 滿倉",
+        make_production_v2_policy(band_profile="standard"),
+    )
+    res_wide = _run_v2(
+        "v2_wide",
+        "v2 寬區間版｜wide 滿倉",
+        make_production_v2_policy(band_profile="wide"),
+    )
+    res_v21_20 = _run_v2(
+        "v2_1_cash20",
+        "v2.1-A｜溫和熊市現金閥 (20%現金)",
+        make_production_v2_policy(
+            band_profile="standard",
+            bear_cash_valve=make_bear_valve_config(target_cash_pct=20.0, preset="standard"),
+        ),
+    )
+    res_v21_35 = _run_v2(
+        "v2_1_cash35",
+        "v2.1-B｜積極熊市現金閥 (35%現金)",
+        make_production_v2_policy(
+            band_profile="standard",
+            bear_cash_valve=make_bear_valve_config(target_cash_pct=35.0, preset="standard"),
+        ),
+    )
+
+    strategies = {
+        "baseline_a": res_a,
+        "v2_standard": res_std,
+        "v2_wide": res_wide,
+        "v2_1_cash20": res_v21_20,
+        "v2_1_cash35": res_v21_35,
+    }
+
+    for key, res in strategies.items():
+        res["segments"] = compute_segmented_metrics(res["daily"], segments=segments, initial_capital=initial_capital)
+        if "valve_events" in res:
+            _enrich_valve_events_with_benchmarks(res["valve_events"], res_a["daily"], res_std["daily"])
+
+    # 門檻穩健性微調敏感度（strict / standard / loose × 20% 與 35%）
+    valve_sensitivity = []
+    for cash_pct in (20.0, 35.0):
+        for preset in ("strict", "standard", "loose"):
+            vcfg = make_bear_valve_config(target_cash_pct=cash_pct, preset=preset)
+            pol = make_production_v2_policy(band_profile="standard", bear_cash_valve=vcfg)
+            r = _run_v2(
+                f"v2_1_cash{int(cash_pct)}_{preset}",
+                f"v2.1 ({int(cash_pct)}%現金 / {BEAR_VALVE_THRESHOLD_PRESETS[preset]['label']})",
+                pol,
+            )
+            segs = compute_segmented_metrics(r["daily"], segments=segments, initial_capital=initial_capital)
+            seg_by_id = {s["segment_id"]: s for s in segs}
+            _enrich_valve_events_with_benchmarks(r["valve_events"], res_a["daily"], res_std["daily"])
+            valve_sensitivity.append({
+                "cash_pct": int(cash_pct),
+                "preset": preset,
+                "label": f"{int(cash_pct)}%現金｜{BEAR_VALVE_THRESHOLD_PRESETS[preset]['label']}",
+                "summary": r["summary"],
+                "segments": seg_by_id,
+                "valve_events": r["valve_events"],
+            })
+
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "strategies": strategies,
+        "valve_sensitivity": valve_sensitivity,
+    }
+
+
+def format_bear_stress_markdown(suite):
+    """產出 5 年全期總表、分段拆解表、現金閥觸發事件紀錄與門檻微調敏感度 Markdown。"""
+    order = ("baseline_a", "v2_standard", "v2_wide", "v2_1_cash20", "v2_1_cash35")
+    strats = suite["strategies"]
+
+    lines = [
+        f"## 5 年全期（{suite['start_date']} ～ {suite['end_date']}）橫向總表",
+        "",
+        "| 策略 | 期末淨值 (NT$) | 累積報酬 | CAGR | MDD | 年化波動 | Sharpe | 年化換手 | 總稅費 (NT$) | 平均現金 | vs 0050 Alpha | 2330 穿透峰值 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for k in order:
+        s = strats[k]["summary"]
+        sh = f"{s['sharpe']:.2f}" if s.get("sharpe") is not None else "N/A"
+        vol = f"{s['vol_ann_pct']:.2f}%" if s.get("vol_ann_pct") is not None else "N/A"
+        lines.append(
+            f"| {s['strategy_name']} | {s['final_nav_twd']:,.0f} | {s['cum_return_pct']:+.2f}% | {s['cagr_pct']:+.2f}% "
+            f"| {s['mdd_pct']:.2f}% | {vol} | {sh} | {s['turnover_ann_pct']:.1f}% | {s['total_cost_twd']:,} "
+            f"| {s['avg_cash_pct']:.1f}% | {s['alpha_vs_0050_pct']:+.2f}% | {s['tsmc_exposure_peak_pct']:.1f}% |"
+        )
+
+    # 分段拆解表
+    seg_defs = [(sg["segment_id"], sg["label"]) for sg in strats["baseline_a"]["segments"]]
+    lines.extend(["", "## 分段拆解表（報酬 / MDD）", ""])
+    hdr = "| 策略 | " + " | ".join(f"{lbl} 報酬 / MDD" for _sid, lbl in seg_defs) + " |"
+    sep = "|---|" + "|".join("---:" for _ in seg_defs) + "|"
+    lines.extend([hdr, sep])
+    for k in order:
+        s = strats[k]["summary"]
+        seg_map = {sg["segment_id"]: sg for sg in strats[k]["segments"]}
+        cells = []
+        for sid, _lbl in seg_defs:
+            sg = seg_map.get(sid) or {}
+            if sg.get("return_pct") is None:
+                cells.append("N/A")
+            else:
+                cells.append(f"{sg['return_pct']:+.2f}% / {sg['mdd_pct']:.2f}%")
+        lines.append(f"| {s['strategy_name']} | " + " | ".join(cells) + " |")
+
+    # 現金閥事件紀錄
+    for k in ("v2_1_cash20", "v2_1_cash35"):
+        evts = strats[k].get("valve_events") or []
+        lines.extend([
+            "",
+            f"## 現金閥事件紀錄：{strats[k]['summary']['strategy_name']}（共 {len(evts)} 次）",
+            "",
+            "| # | 開閥日 | 關閥日 | 停留交易日 | 期間加權 | 期間 0050(含息) | 期間本策略 vs v2標準 | 判定 | 開閥觸發條件 | 關閥觸發條件 |",
+            "|---:|---|---|---:|---:|---:|---:|---|---|---|",
+        ])
+        if not evts:
+            lines.append("| - | 無觸發 | - | 0 | - | - | - | - | - | - |")
+        for ep in evts:
+            tx_s = f"{ep['taiex_return_pct']:+.2f}%" if ep.get("taiex_return_pct") is not None else "N/A"
+            b_ret = ep.get("bench_0050_total_return_pct")
+            if b_ret is None:
+                b_ret = ep.get("bench_0050_price_return_pct")
+            b_s = f"{b_ret:+.2f}%" if b_ret is not None else "N/A"
+            p_ret = ep.get("portfolio_return_pct")
+            std_ret = ep.get("v2_standard_return_pct")
+            eff = ep.get("valve_net_effect_vs_v2_pct")
+            cmp_s = f"{p_ret:+.2f}% vs {std_ret:+.2f}% ({eff:+.2f}%)" if (p_ret is not None and std_ret is not None and eff is not None) else "N/A"
+            lines.append(
+                f"| {ep['episode']} | {ep['open_date']} | {ep['close_date'] or '未關閥'} | {ep['holding_trading_days']} "
+                f"| {tx_s} | {b_s} | {cmp_s} | {ep['verdict']} | {ep['open_trigger']} | {ep['close_trigger'] or '-'} |"
+            )
+
+    # 門檻微調敏感度表
+    sens = suite.get("valve_sensitivity") or []
+    if sens:
+        lines.extend([
+            "",
+            "## 門檻微調敏感度檢查（嚴格 vs 標準 vs 寬鬆）",
+            "",
+            "| 現金閥設定 | 觸發次數 / 開閥日數 | 平均現金 | 5年累積報酬 | CAGR | 全期 MDD | Sharpe | 2022 熊市報酬 / MDD | 2023 復甦報酬 | 2024–2026 報酬 | vs 0050 Alpha |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for item in sens:
+            s = item["summary"]
+            sm = item["segments"]
+            s22 = sm.get("2022_bear") or {}
+            s23 = sm.get("2023_recovery") or {}
+            s24 = sm.get("2024_2026_bull_pullback") or {}
+            sh = f"{s['sharpe']:.2f}" if s.get("sharpe") is not None else "N/A"
+            c22 = f"{s22['return_pct']:+.2f}% / {s22['mdd_pct']:.2f}%" if s22.get("return_pct") is not None else "N/A"
+            c23 = f"{s23['return_pct']:+.2f}%" if s23.get("return_pct") is not None else "N/A"
+            c24 = f"{s24['return_pct']:+.2f}%" if s24.get("return_pct") is not None else "N/A"
+            lines.append(
+                f"| {item['label']} | {s.get('valve_trigger_count', 0)}次 / {s.get('valve_open_days', 0)}日 | {s['avg_cash_pct']:.1f}% "
+                f"| {s['cum_return_pct']:+.2f}% | {s['cagr_pct']:+.2f}% | {s['mdd_pct']:.2f}% | {sh} "
+                f"| {c22} | {c23} | {c24} | {s['alpha_vs_0050_pct']:+.2f}% |"
+            )
+
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -1479,6 +2342,7 @@ def main(argv=None):
     parser.add_argument("--band-profile", default="standard", choices=("narrow", "standard", "wide"))
     parser.add_argument("--tsmc-warn", type=float, default=45.0, help="穿透式 2330 曝險軟警戒線 (%)")
     parser.add_argument("--sensitivity", action="store_true", help="同時執行核心參數敏感度掃描")
+    parser.add_argument("--bear-stress", action="store_true", help="執行 v2.1 5 年熊市現金閥壓力測試套件")
     parser.add_argument("--json-out", default=None, help="輸出完整 JSON 結果路徑")
     parser.add_argument("--md-out", default=None, help="輸出 Markdown 摘要表路徑")
     args = parser.parse_args(argv)
@@ -1487,6 +2351,37 @@ def main(argv=None):
     anomalies = detect_unrecorded_splits(dataset.prices, dataset.splits)
     if anomalies:
         print(f"[WARNING] 偵測到未登錄價格跳動：{anomalies}", file=sys.stderr)
+
+    if args.bear_stress:
+        suite = run_v21_bear_stress_suite(
+            dataset,
+            start_date=args.start or "2022-01-03",
+            end_date=args.end or "2026-12-31",
+        )
+        md = format_bear_stress_markdown(suite)
+        if args.md_out:
+            with open(args.md_out, "w", encoding="utf-8", newline="\n") as f:
+                f.write(md)
+        if args.json_out:
+            payload = {
+                "anomalies": anomalies,
+                "start_date": suite["start_date"],
+                "end_date": suite["end_date"],
+                "strategies": {
+                    k: {
+                        "summary": v["summary"],
+                        "segments": v["segments"],
+                        "trades_count": len(v["trades"]),
+                        **({"valve_events": v["valve_events"]} if "valve_events" in v else {}),
+                    }
+                    for k, v in suite["strategies"].items()
+                },
+                "valve_sensitivity": suite["valve_sensitivity"],
+            }
+            with open(args.json_out, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(md)
+        return 0
 
     pol = V2PolicyConfig(
         band_profile=args.band_profile,
