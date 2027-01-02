@@ -223,7 +223,7 @@ if (!globalThis.crypto.subtle.timingSafeEqual) {
   globalThis.crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
 }
 const mod = await import(pathToFileURL(process.argv[2]).href);
-const { validateManualPortfolioPayload, dispatchPortfolioOrder } = mod;
+const { validateManualPortfolioPayload, dispatchPortfolioOrder, validatePortfolioPolicyPayload, dispatchPortfolioPolicy } = mod;
 
 const out = {};
 out.badBlacklist = validateManualPortfolioPayload({ action: 'BUY', ticker: '00406A', shares: 1000, reason: 'test' });
@@ -294,6 +294,44 @@ try {
   }), env);
   out.okStatus = okRes.status;
   out.okBody = await okRes.json();
+
+  // /api/paper_portfolio/policy 測試：未登入 401、越界 400、合法 202 並傳入 UPDATE_POLICY + policy_json
+  const unauthPol = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ band_profile: 'wide' }),
+  }), env);
+  out.unauthPolStatus = unauthPol.status;
+
+  out.badPolRange = validatePortfolioPolicyPayload({ cooldown_trading_days: 99 });
+  out.badPolUnknown = validatePortfolioPolicyPayload({ evil: true });
+  out.badPolMix = validatePortfolioPolicyPayload({ high_div_mix: { '00406A': 1.0 } });
+
+  const badPolRes = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/policy', {
+    method: 'POST',
+    headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ min_drift_pct: 99.0 }),
+  }), env);
+  out.badPolStatus = badPolRes.status;
+  out.badPolBody = await badPolRes.json();
+
+  const polCallsBefore = calls.length;
+  const okPolRes = await mod.default.fetch(new Request('https://example.com/api/paper_portfolio/policy', {
+    method: 'POST',
+    headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      band_profile: 'wide',
+      regime_tilt: 'defensive',
+      cooldown_trading_days: 45,
+      min_trade_amount_twd: 80000,
+      min_drift_pct: 7.5,
+      dividend_reinvest_threshold_twd: 2500,
+      tsmc_soft_warning_pct: 48.0,
+    }),
+  }), env);
+  out.okPolStatus = okPolRes.status;
+  out.okPolBody = await okPolRes.json();
+  out.polDispatchCall = calls[polCallsBefore] ? { url: calls[polCallsBefore].url, body: JSON.parse(calls[polCallsBefore].init.body) } : null;
 } finally {
   globalThis.fetch = origFetch;
 }
@@ -345,6 +383,23 @@ class TestWorkerPortfolioRoutes(unittest.TestCase):
         self.assertIn("00406A", self.o["blkBody"]["message"])
         self.assertEqual(self.o["okStatus"], 202)
         self.assertEqual(self.o["okBody"]["status"], "accepted")
+
+    def test_policy_validation_and_route(self):
+        self.assertEqual(self.o["unauthPolStatus"], 401)
+        self.assertFalse(self.o["badPolRange"]["ok"])
+        self.assertFalse(self.o["badPolUnknown"]["ok"])
+        self.assertFalse(self.o["badPolMix"]["ok"])
+        self.assertEqual(self.o["badPolStatus"], 400)
+        self.assertIn("min_drift_pct", self.o["badPolBody"]["message"])
+        self.assertEqual(self.o["okPolStatus"], 202)
+        self.assertEqual(self.o["okPolBody"]["status"], "accepted")
+        pcall = self.o["polDispatchCall"]
+        self.assertIn("/workflows/paper_portfolio_manual.yml/dispatches", pcall["url"])
+        inputs = pcall["body"]["inputs"]
+        self.assertEqual(inputs["action"], "UPDATE_POLICY")
+        pol_json = json.loads(inputs["policy_json"])
+        self.assertEqual(pol_json["band_profile"], "wide")
+        self.assertEqual(pol_json["cooldown_trading_days"], 45)
 
 
 @unittest.skipUnless(shutil.which("node"), "node 未安裝，略過 Worker 拆分與 PWA 測試")

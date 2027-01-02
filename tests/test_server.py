@@ -404,6 +404,62 @@ class TestServerAPI(unittest.TestCase):
                 os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = prev_l
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_paper_portfolio_policy_api(self):
+        tmp = tempfile.mkdtemp(prefix="twfin_pp_pol_")
+        prev_s = os.environ.get("TWFIN_PORTFOLIO_STATE_PATH")
+        prev_l = os.environ.get("TWFIN_PORTFOLIO_LOG_PATH")
+        os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = os.path.join(tmp, "state.json")
+        os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = os.path.join(tmp, "log.csv")
+        try:
+            # 未帶正確權杖 -> 401
+            st_unauth, _ = self._post("/api/paper_portfolio/policy", {"band_profile": "wide"}, token="wrong")
+            self.assertEqual(st_unauth, 401)
+
+            # 越界參數與未知欄位 -> 400
+            st_bad1, b1 = self._post("/api/paper_portfolio/policy", {"cooldown_trading_days": 5})
+            self.assertEqual(st_bad1, 400)
+            self.assertIn("cooldown_trading_days", b1["message"])
+
+            st_bad2, b2 = self._post("/api/paper_portfolio/policy", {"regime_tilt": "invalid_tilt"})
+            self.assertEqual(st_bad2, 400)
+            self.assertIn("regime_tilt", b2["message"])
+
+            st_bad3, _ = self._post("/api/paper_portfolio/policy", {"unknown_key": 1})
+            self.assertEqual(st_bad3, 400)
+
+            # 合法更新 -> 200 並原子寫入 portfolio_state.json 且回傳重算後風險摘要
+            st_ok, body = self._post("/api/paper_portfolio/policy", {
+                "band_profile": "narrow",
+                "regime_tilt": "defensive",
+                "cooldown_trading_days": 40,
+                "min_trade_amount_twd": 75000,
+                "min_drift_pct": 7.0,
+                "dividend_reinvest_threshold_twd": 2500,
+                "tsmc_soft_warning_pct": 48.0,
+            })
+            self.assertEqual(st_ok, 200)
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(body["v2_config"]["band_profile"], "narrow")
+            self.assertEqual(body["v2_config"]["regime_tilt"], "defensive")
+            self.assertEqual(body["v2_config"]["cooldown_trading_days"], 40)
+            self.assertEqual(body["risk_metrics"]["tsmc_soft_warning_pct"], 48.0)
+            self.assertFalse(body["v2_diagnostics"]["bfi82u_shadow"]["active_in_weights"])
+
+            with open(os.environ["TWFIN_PORTFOLIO_STATE_PATH"], "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved["policy"]["v2_config"]["band_profile"], "narrow")
+            self.assertEqual(saved["cash_twd"], 1_000_000.0)
+        finally:
+            if prev_s is None:
+                os.environ.pop("TWFIN_PORTFOLIO_STATE_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_STATE_PATH"] = prev_s
+            if prev_l is None:
+                os.environ.pop("TWFIN_PORTFOLIO_LOG_PATH", None)
+            else:
+                os.environ["TWFIN_PORTFOLIO_LOG_PATH"] = prev_l
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_security_headers_present_on_responses(self):
         for path in ("/api/dashboard", "/api/health", "/"):
             status, headers, _ = self._raw(path)

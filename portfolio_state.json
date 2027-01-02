@@ -41,7 +41,22 @@
       "00406A",
       "00631L"
     ],
-    "dividend_rule": "高股息除息現金計入可用現金，並優先評估再投入市值型 ETF（0050/006208/0052）"
+    "dividend_rule": "高股息除息現金計入可用現金，並優先評估再投入市值型 ETF（0050/006208/0052）",
+    "v2_config": {
+      "mode": "v2_flexible_full",
+      "band_profile": "standard",
+      "regime_tilt": "auto",
+      "cooldown_trading_days": 30,
+      "min_trade_amount_twd": 60000,
+      "min_drift_pct": 6.0,
+      "dividend_reinvest_threshold_twd": 3000,
+      "tsmc_soft_warning_pct": 45.0,
+      "high_div_mix": {
+        "00713": 0.7,
+        "0056": 0.3
+      },
+      "keep_legacy_2330": true
+    }
   },
   "holdings": {
     "0050": {

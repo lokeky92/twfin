@@ -266,6 +266,179 @@ export async function dispatchSync(env, fetchFn = fetch, sleep = (ms) => new Pro
 }
 
 const EXCLUDED_PORTFOLIO_TICKERS = new Set(["00406A", "00400A", "00631L"]);
+const V2_POLICY_ALLOWED_KEYS = new Set([
+  "mode",
+  "band_profile",
+  "regime_tilt",
+  "cooldown_trading_days",
+  "min_trade_amount_twd",
+  "min_drift_pct",
+  "dividend_reinvest_threshold_twd",
+  "tsmc_soft_warning_pct",
+  "high_div_mix",
+  "keep_legacy_2330",
+]);
+const V2_ALLOWED_MODES = new Set(["v2_flexible_full", "v1_legacy"]);
+const V2_ALLOWED_BAND_PROFILES = new Set(["narrow", "standard", "wide"]);
+const V2_ALLOWED_REGIME_TILTS = new Set(["auto", "growth", "balanced", "defensive"]);
+const V2_ALLOWED_HIGH_DIV_TICKERS = new Set(["00713", "0056", "00878", "00919"]);
+
+export function validatePortfolioPolicyPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, error: "Policy 更新內容必須是非空 JSON 物件" };
+  }
+  const keys = Object.keys(body);
+  if (!keys.length) {
+    return { ok: false, error: "Policy 更新內容不可為空物件" };
+  }
+  const unknown = keys.filter((k) => !V2_POLICY_ALLOWED_KEYS.has(k));
+  if (unknown.length) {
+    return { ok: false, error: `不支援的 Policy 參數欄位：${unknown.join(", ")}` };
+  }
+
+  const normalized = {};
+  if ("mode" in body) {
+    if (typeof body.mode !== "string" || !V2_ALLOWED_MODES.has(body.mode)) {
+      return { ok: false, error: `mode 必須為 v2_flexible_full / v1_legacy：${body.mode}` };
+    }
+    normalized.mode = body.mode;
+  }
+  if ("band_profile" in body) {
+    if (typeof body.band_profile !== "string" || !V2_ALLOWED_BAND_PROFILES.has(body.band_profile)) {
+      return { ok: false, error: `band_profile 必須為 narrow / standard / wide：${body.band_profile}` };
+    }
+    normalized.band_profile = body.band_profile;
+  }
+  if ("regime_tilt" in body) {
+    if (typeof body.regime_tilt !== "string" || !V2_ALLOWED_REGIME_TILTS.has(body.regime_tilt)) {
+      return { ok: false, error: `regime_tilt 必須為 auto / growth / balanced / defensive：${body.regime_tilt}` };
+    }
+    normalized.regime_tilt = body.regime_tilt;
+  }
+  if ("cooldown_trading_days" in body) {
+    const v = body.cooldown_trading_days;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 15 || v > 60) {
+      return { ok: false, error: `cooldown_trading_days 必須為 15 至 60 的整數：${v}` };
+    }
+    normalized.cooldown_trading_days = v;
+  }
+  if ("min_trade_amount_twd" in body) {
+    const v = body.min_trade_amount_twd;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 30000 || v > 120000) {
+      return { ok: false, error: `min_trade_amount_twd 必須介於 30,000 至 120,000：${v}` };
+    }
+    normalized.min_trade_amount_twd = Math.round(v);
+  }
+  if ("min_drift_pct" in body) {
+    const v = body.min_drift_pct;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 4.0 || v > 10.0) {
+      return { ok: false, error: `min_drift_pct 必須介於 4.0% 至 10.0%：${v}` };
+    }
+    normalized.min_drift_pct = Math.round(v * 100) / 100;
+  }
+  if ("dividend_reinvest_threshold_twd" in body) {
+    const v = body.dividend_reinvest_threshold_twd;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 1500 || v > 5000) {
+      return { ok: false, error: `dividend_reinvest_threshold_twd 必須介於 1,500 至 5,000：${v}` };
+    }
+    normalized.dividend_reinvest_threshold_twd = Math.round(v);
+  }
+  if ("tsmc_soft_warning_pct" in body) {
+    const v = body.tsmc_soft_warning_pct;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 40.0 || v > 55.0) {
+      return { ok: false, error: `tsmc_soft_warning_pct 必須介於 40.0% 至 55.0%：${v}` };
+    }
+    normalized.tsmc_soft_warning_pct = Math.round(v * 100) / 100;
+  }
+  if ("high_div_mix" in body) {
+    const mix = body.high_div_mix;
+    if (!mix || typeof mix !== "object" || Array.isArray(mix) || !Object.keys(mix).length) {
+      return { ok: false, error: "high_div_mix 必須為非空物件" };
+    }
+    const normMix = {};
+    let sum = 0;
+    for (const [rawCode, rawW] of Object.entries(mix)) {
+      const code = String(rawCode || "").trim().toUpperCase();
+      if (EXCLUDED_PORTFOLIO_TICKERS.has(code) || !V2_ALLOWED_HIGH_DIV_TICKERS.has(code)) {
+        return { ok: false, error: `high_div_mix 僅允許 00713/0056/00878/00919：${code}` };
+      }
+      if (typeof rawW !== "number" || !Number.isFinite(rawW) || rawW < 0 || rawW > 1) {
+        return { ok: false, error: `high_div_mix[${code}] 權重須介於 0 至 1：${rawW}` };
+      }
+      normMix[code] = Math.round(rawW * 10000) / 10000;
+      sum += rawW;
+    }
+    if (Math.abs(sum - 1.0) > 1e-4) {
+      return { ok: false, error: `high_div_mix 比例總和必須為 1.0（目前 ${sum.toFixed(4)}）` };
+    }
+    normalized.high_div_mix = normMix;
+  }
+  if ("keep_legacy_2330" in body) {
+    if (typeof body.keep_legacy_2330 !== "boolean") {
+      return { ok: false, error: `keep_legacy_2330 必須為布林值：${body.keep_legacy_2330}` };
+    }
+    normalized.keep_legacy_2330 = body.keep_legacy_2330;
+  }
+
+  return { ok: true, normalized };
+}
+
+export async function dispatchPortfolioPolicy(
+  env,
+  normalized,
+  fetchFn = fetch,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+) {
+  const token = env.GH_DISPATCH_TOKEN || "";
+  const repo = env.GH_REPO || "";
+  if (!token || !repo) {
+    return { ok: false, skipped: true };
+  }
+  const workflow = env.GH_PORTFOLIO_WORKFLOW || "paper_portfolio_manual.yml";
+  const ref = env.GH_REF || "main";
+  const url = `${GITHUB_API}/repos/${repo}/actions/workflows/${workflow}/dispatches`;
+  const inputs = {
+    trade_date: "",
+    action: "UPDATE_POLICY",
+    ticker: "",
+    shares: "",
+    price: "",
+    reason: "網頁更新模擬投組 v2 Policy 設定",
+    force: "false",
+    policy_json: JSON.stringify(normalized),
+  };
+  const init = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "twfin-portfolio-policy-dispatcher",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ref, inputs }),
+  };
+  let lastStatus = 0;
+  for (let attempt = 1; attempt <= DISPATCH_MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetchFn(url, init);
+      lastStatus = res.status;
+      if (res.status === 204) {
+        console.log(`dispatchPortfolioPolicy ok (attempt ${attempt})`);
+        return { ok: true, attempts: attempt };
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        console.error(`dispatchPortfolioPolicy rejected with HTTP ${res.status}`);
+        return { ok: false, status: res.status, attempts: attempt };
+      }
+    } catch (err) {
+      lastStatus = 0;
+      console.error(`dispatchPortfolioPolicy network error on attempt ${attempt}: ${err && err.message}`);
+    }
+    if (attempt < DISPATCH_MAX_ATTEMPTS) await sleep(2000 * attempt);
+  }
+  return { ok: false, status: lastStatus, attempts: DISPATCH_MAX_ATTEMPTS };
+}
 
 export function validateManualPortfolioPayload(body) {
   if (!body || typeof body !== "object") {
@@ -554,6 +727,57 @@ export default {
           async: true,
           message: "已送出至 GitHub Actions 記帳排程！約 40～90 秒完成帳本寫入並自動重新部署 Cloudflare，屆時重新整理頁面即可看到最新帳本。",
           decision: checked.normalized,
+        }),
+        {
+          status: 202,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+        }
+      );
+    }
+
+    if (url.pathname === "/api/paper_portfolio/policy" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const checked = validatePortfolioPolicyPayload(body);
+      if (!checked.ok) {
+        return new Response(
+          JSON.stringify({ status: "error", message: checked.error }),
+          {
+            status: 400,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      const dispatched = await dispatchPortfolioPolicy(env, checked.normalized);
+      if (dispatched.skipped) {
+        return new Response(
+          JSON.stringify({
+            status: "error",
+            message: "Cloudflare Worker 尚未設定 GH_DISPATCH_TOKEN 或 GH_REPO，無法遠端更新 Policy。",
+          }),
+          {
+            status: 503,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      if (!dispatched.ok) {
+        return new Response(
+          JSON.stringify({
+            status: "error",
+            message: `GitHub Actions 觸發失敗 (HTTP ${dispatched.status || 0})，請檢查 GH_DISPATCH_TOKEN 權限（需含 Actions: Read and write）。`,
+          }),
+          {
+            status: 502,
+            headers: { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: "accepted",
+          async: true,
+          message: "已送出至 GitHub Actions 更新 v2 Policy 設定！約 40～90 秒完成寫入並自動重新部署 Cloudflare，屆時重新整理頁面即可看到最新設定。",
+          policy: checked.normalized,
         }),
         {
           status: 202,

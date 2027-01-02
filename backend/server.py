@@ -45,10 +45,12 @@ from paper_portfolio import (
     PortfolioError,
     append_trade_logs,
     get_default_paths,
+    load_or_init_state,
     load_paper_portfolio_payload,
     mark_to_market_from_db,
     save_state,
     sync_data_json,
+    update_policy_v2_config,
     validate_and_apply_decision,
 )
 from scoring import (
@@ -1122,6 +1124,29 @@ def _handle_paper_portfolio_decision(payload):
     }
 
 
+def _handle_paper_portfolio_policy(payload):
+    with _portfolio_lock:
+        state_path, log_path = get_default_paths()
+        state = load_or_init_state(state_path=state_path, log_path=log_path)
+        try:
+            new_state = update_policy_v2_config(state, payload)
+        except PortfolioError as e:
+            raise ValueError(str(e)) from e
+        save_state(new_state, state_path)
+        if not os.environ.get("TWFIN_PORTFOLIO_STATE_PATH"):
+            sync_data_json(state_path=state_path, log_path=log_path)
+        invalidate_dashboard_cache()
+        pp_payload = load_paper_portfolio_payload(state_path=state_path, log_path=log_path)
+    return {
+        "status": "ok",
+        "policy": new_state["policy"],
+        "v2_config": pp_payload["v2_config"],
+        "risk_metrics": pp_payload["risk_metrics"],
+        "v2_diagnostics": pp_payload["v2_diagnostics"],
+        "dashboard": get_dashboard_payload(),
+    }
+
+
 POST_ROUTES = {
     "/api/rescore": _handle_rescore,
     "/api/update_governance": _handle_update_governance,
@@ -1129,6 +1154,7 @@ POST_ROUTES = {
     "/api/multi_agent/proposal_decision": _handle_proposal_decision,
     "/api/multi_agent/run_session": _handle_run_session,
     "/api/paper_portfolio/decision": _handle_paper_portfolio_decision,
+    "/api/paper_portfolio/policy": _handle_paper_portfolio_policy,
 }
 
 

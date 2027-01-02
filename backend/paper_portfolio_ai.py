@@ -170,6 +170,8 @@ def compact_brief_for_llm(brief, news_headlines=None):
         "institutional_flows_5d": (brief.get("institutional_flows_5d") or [])[:5],
         "tracked_assets": assets,
         "macro_highlights": brief.get("macro_highlights"),
+        "v2_config": brief.get("v2_config") or (brief.get("policy") or {}).get("v2_config"),
+        "v2_diagnostics": brief.get("v2_diagnostics"),
         "news_headlines": [n.get("title") for n in (news_headlines or []) if n.get("title")][:12],
     }
 
@@ -180,12 +182,12 @@ def build_manager_prompt(brief, news_headlines=None):
     compact = compact_brief_for_llm(brief, news_headlines=news_headlines)
     rules = f"""
 你是「長天期台股模擬投資組合經理」（不實際下單，僅維護模擬帳本）。請嚴守以下投資紀律並自主判斷：
-1. 操作週期：以數季至數年長天期為主，避免頻繁短線進出。若無明確估值變化、分批布局時點或再平衡需求，請直接選擇 HOLD（orders 給 []），不要每天硬找理由交易。
-2. 標的範圍：以市值型 ETF（0050、006208、0052）、核心半導體權值股（2330 台積電，需資料中有收盤價）及高股息現金流標的（0056、00878、00919、00713）為主；可輔以 00891。
+1. 操作週期：以數季至數年長天期彈性滿倉輪動為主，避免頻繁短線進出。若未達再平衡條件或現金未達零股再投入門檻，請選擇 HOLD（orders 給 []），不要每天硬找理由交易。
+2. 標的範圍：三大互斥分類為市值型核心（0050、006208）、半導體核心（0052 優先；既有 2330 保留不輕易賣出，可輔以 00891）及高股息防禦（00713、0056、00878、00919）。
 3. 明確排除：嚴禁買進 Covered Call 主動型 ETF（如 00406A）、其他主動型 ETF（如 00400A）或槓桿/反向 ETF（如 00631L）。
-4. 現金流規則：高股息除息現金會累積在 pending_high_div_cash_twd，若具規模可優先評估再投入市值型 ETF（0050 / 006208 / 0052）。
+4. 現金流與換股規則：可用現金（含除息）達 v2_config.dividend_reinvest_threshold_twd 即可以盤中零股投入最欠配分類至 100% 滿倉；防禦期改輪動至高息低波，不退回現金。
 5. 帳務紀律：單筆或當日買進總額（含 0.1425% × 0.6 手續費）不可超過可用現金 cash_twd；賣出不可超過既有股數；股數須為正整數。
-6. 雙視角獨立檢驗：先於內心對照「多方證據（基本面/營收/法人回補）」與「反方風險（美債殖利率/費半波動/外資賣壓/乖離風險）」，再做出獨立決策。
+6. 雙視角獨立檢驗：先於內心對照「多方證據（基本面/營收/法人回補）」與「反方風險（美債殖利率/美股半導體 ETF SMH 波動/外資 BFI82U shadow 觀察/乖離與 2330 穿透集中風險）」，再做出獨立決策。
 
 請**只輸出一個合法 JSON 物件**，不要加任何前後說明文字或 markdown：
 {{

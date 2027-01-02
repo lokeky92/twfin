@@ -1688,6 +1688,129 @@ console.log(JSON.stringify({ htmlAll, htmlTrades, srcLabel, csvOut }));
         self.assertNotIn("無再平衡需求續抱理由ABC", out["htmlTrades"])
         self.assertIn("建立市值核心底倉理由XYZ", out["htmlTrades"])
 
+    def test_paper_portfolio_v2_policy_panel_and_form_submission(self):
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const dir = process.argv[1];
+const els = {};
+const mk = (id, val = '') => (els[id] = { id, innerHTML: '', textContent: '', value: String(val), disabled: false, style: {} });
+mk('paperPortfolioContainer');
+mk('ppPolBandProfile', 'wide');
+mk('ppPolRegimeTilt', 'defensive');
+mk('ppPolCooldown', '45');
+mk('ppPolMinTrade', '80000');
+mk('ppPolMinDrift', '7.5');
+mk('ppPolDivThreshold', '2500');
+mk('ppPolTsmcWarn', '48');
+mk('ppPolicyStatus');
+mk('ppPolicySubmitBtn');
+
+let posted = [];
+let mockResp = { status: 200, ok: true, json: async () => ({ status: 'ok', v2_config: { band_profile: 'wide', regime_tilt: 'defensive', cooldown_trading_days: 45, min_trade_amount_twd: 80000 }, risk_metrics: { tsmc_lookthrough_pct: 47.2, rebalance_alerts: [] } }) };
+let rerendered = 0;
+
+const ctx = {
+  console,
+  API_MODE: 'live',
+  location: { protocol: 'http:' },
+  document: { getElementById: (id) => els[id] || null },
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  fetch: () => Promise.resolve({ ok: false }),
+  renderAll: () => { rerendered += 1; },
+  setAppMode: () => {},
+};
+ctx.window = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '01-core.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(dir, '25-paper-portfolio.js'), 'utf8'), ctx);
+ctx.apiPost = async (p, b) => { posted.push({ path: p, body: b }); return mockResp; };
+
+vm.runInContext(`STATE = {
+  generated_at: '2027-01-02 10:00:00',
+  etf_center: { etfs: [] },
+  paper_portfolio: {
+    state: {
+      initial_capital_twd: 1000000,
+      cash_twd: 184962,
+      pending_high_div_cash_twd: 2500,
+      last_decision_date: '2026-12-31',
+      last_action: 'HOLD',
+      holdings: {
+        '0050': { ticker: '0050', name: '元大台灣50', asset_type: 'ETF', shares: 3900, avg_cost: 90.64, last_price: 90.9, market_value_twd: 354510, weight_pct: 35.1, unrealized_pnl_twd: 1008, unrealized_pnl_pct: 0.29 },
+        '2330': { ticker: '2330', name: '台積電<xss>', asset_type: 'STOCK', shares: 80, avg_cost: 2066.76, last_price: 2150.0, market_value_twd: 172000, weight_pct: 17.03, unrealized_pnl_twd: 6659, unrealized_pnl_pct: 4.03 },
+      },
+      totals: { as_of_date: '2026-12-31', total_nav_twd: 1010012, cum_return_pct: 1.0, alpha_vs_0050_pct: 1.3, total_fees_paid_twd: 698, total_tax_paid_twd: 0, total_dividends_twd: 2500 },
+      benchmark_0050: { nav_twd: 996951, return_pct: -0.3 },
+      policy: {
+        core_universe: ['0050', '0052', '2330', '00713', '0056'],
+        excluded_tickers: ['00406A'],
+        v2_config: { mode: 'v2_flexible_full', band_profile: 'standard', regime_tilt: 'auto', cooldown_trading_days: 30, min_trade_amount_twd: 60000, min_drift_pct: 6.0, dividend_reinvest_threshold_twd: 3000, tsmc_soft_warning_pct: 45.0, high_div_mix: { '00713': 0.7, '0056': 0.3 }, keep_legacy_2330: true },
+      },
+    },
+    v2_config: { mode: 'v2_flexible_full', band_profile: 'standard', regime_tilt: 'auto', cooldown_trading_days: 30, min_trade_amount_twd: 60000, min_drift_pct: 6.0, dividend_reinvest_threshold_twd: 3000, tsmc_soft_warning_pct: 45.0, high_div_mix: { '00713': 0.7, '0056': 0.3 }, keep_legacy_2330: true },
+    v2_diagnostics: {
+      categories: {
+        market_cap: { min_pct: 30, neutral_pct: 47.5, max_pct: 65, current_pct: 35.1, target_pct: 47.5, market_value_twd: 354510 },
+        semi_core: { min_pct: 10, neutral_pct: 22.5, max_pct: 40, current_pct: 17.03, target_pct: 22.5, market_value_twd: 172000 },
+        high_div: { min_pct: 15, neutral_pct: 30, max_pct: 45, current_pct: 29.55, target_pct: 30.0, market_value_twd: 298540 },
+      },
+      regime: { label: '中性均衡', effective_regime_score: 0.05, target_weights: { market_cap: 47.5, semi_core: 22.5, high_div: 30.0 } },
+      tsmc_lookthrough: { tsmc_lookthrough_pct: 46.8, soft_warning_pct: 45.0, orange_warning_pct: 52.0, warning_level: 'yellow', warning_label: '黃燈軟警戒', breakdown: [{ ticker: '0050', holding_weight_pct: 35.1, tsmc_weight_in_holding_pct: 56.8, contribution_pct: 19.94 }] },
+      bfi82u_shadow: { active_in_weights: false, foreign_5d_bil: -42.5, shadow_score: -0.71 },
+    },
+    logs: [],
+    curve: { dates: [], portfolio_ret_pct: [], benchmark_ret_pct: [] },
+    taiex_series: [],
+    risk_metrics: { sample_days: 1, tsmc_lookthrough_pct: 46.8, tsmc_warning_level: 'yellow', rebalance_alerts: [] },
+  }
+};`, ctx);
+
+(async () => {
+  ctx.renderPaperPortfolio();
+  const renderedHtml = els.paperPortfolioContainer.innerHTML;
+  const goodForm = ctx.collectPaperPortfolioPolicyForm();
+
+  // 測試越界表單攔截
+  els.ppPolCooldown.value = '99';
+  const badForm = ctx.collectPaperPortfolioPolicyForm();
+  els.ppPolCooldown.value = '45';
+
+  // 1) 本機 200 即時生效
+  await ctx.submitPaperPortfolioPolicy();
+  const localStatusText = els.ppPolicyStatus.textContent;
+
+  // 2) 雲端 202 Actions 排程回饋
+  mockResp = { status: 202, ok: true, json: async () => ({ status: 'accepted', async: true, message: '已送出至 GitHub Actions 更新 <script>safe</script>' }) };
+  await ctx.submitPaperPortfolioPolicy();
+  const cloudStatusHtml = els.ppPolicyStatus.innerHTML;
+
+  console.log(JSON.stringify({ renderedHtml, goodForm, badForm, posted, rerendered, localStatusText, cloudStatusHtml }));
+})();
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        html = out["renderedHtml"]
+        self.assertIn("ppV2PolicyCard", html)
+        self.assertIn("ppTsmcLookthroughBox", html)
+        self.assertIn("ppPolicyForm", html)
+        self.assertIn("彈性滿倉配置與風控設定（v2 Policy）", html)
+        self.assertIn("黃燈軟警戒", html)
+        self.assertIn("Shadow 觀察", html)
+        self.assertNotIn("<xss>", html)
+        self.assertTrue(out["goodForm"]["ok"])
+        self.assertEqual(out["goodForm"]["payload"]["band_profile"], "wide")
+        self.assertEqual(out["goodForm"]["payload"]["cooldown_trading_days"], 45)
+        self.assertFalse(out["badForm"]["ok"])
+        self.assertEqual(out["posted"][0]["path"], "/api/paper_portfolio/policy")
+        self.assertEqual(out["rerendered"], 1)
+        self.assertIn("已套用 v2 Policy 設定", out["localStatusText"])
+        self.assertIn("GitHub Actions", out["cloudStatusHtml"])
+        self.assertNotIn("<script>safe</script>", out["cloudStatusHtml"])
+
     def test_eight_vital_cards_read_live_macro_and_flows(self):
         script = r"""
 const fs = require('fs');

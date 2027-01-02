@@ -17,13 +17,14 @@ on:
           - HOLD
           - BUY
           - SELL
+          - UPDATE_POLICY
       ticker:
-        description: "標的代號 (例如 0050、2330；HOLD 可留空)"
+        description: "標的代號 (例如 0050、2330；HOLD / UPDATE_POLICY 可留空)"
         required: false
         default: ""
         type: string
       shares:
-        description: "股數 (正整數；HOLD 可留空)"
+        description: "股數 (正整數；HOLD / UPDATE_POLICY 可留空)"
         required: false
         default: ""
         type: string
@@ -33,14 +34,20 @@ on:
         default: ""
         type: string
       reason:
-        description: "決策理由 (100 字以內)"
-        required: true
+        description: "決策理由 (100 字以內；UPDATE_POLICY 可留空)"
+        required: false
+        default: ""
         type: string
       force:
         description: "允許同日追加／覆寫決策"
         required: false
         default: false
         type: boolean
+      policy_json:
+        description: "v2 Policy 設定 JSON（僅 action=UPDATE_POLICY 使用）"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -69,7 +76,7 @@ jobs:
           mkdir -p data
           gh release download data-latest --pattern "twfin_intelligence.db" --dir data --clobber || echo "No release DB found; fallback to docs/data.json."
 
-      - name: Apply manual portfolio decision with hard guardrails
+      - name: Apply manual portfolio decision or policy update with hard guardrails
         env:
           INPUT_TRADE_DATE: ${{ inputs.trade_date }}
           INPUT_ACTION: ${{ inputs.action }}
@@ -78,9 +85,12 @@ jobs:
           INPUT_PRICE: ${{ inputs.price }}
           INPUT_REASON: ${{ inputs.reason }}
           INPUT_FORCE: ${{ inputs.force }}
+          INPUT_POLICY_JSON: ${{ inputs.policy_json }}
         run: python backend/paper_portfolio.py --apply-env --source web_cloud
 
       - name: Commit and push updated ledger and dashboard data
+        env:
+          INPUT_ACTION: ${{ inputs.action }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -89,7 +99,7 @@ jobs:
             echo "No portfolio changes to commit."
             exit 0
           fi
-          git commit -m "chore(portfolio): manual web order (${{ inputs.action }})"
+          git commit -m "chore(portfolio): manual web action (${INPUT_ACTION})"
           for attempt in 1 2 3; do
             git pull --rebase origin main
             if git push origin HEAD:main; then

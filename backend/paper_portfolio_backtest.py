@@ -33,24 +33,31 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import safe_float  # noqa: E402
 import etf_live  # noqa: E402
 from paper_portfolio import (  # noqa: E402
+    BAND_PROFILES,
     BENCHMARK_TICKER,
     DEFAULT_FEE_CONFIG,
+    DEFAULT_TSMC_WEIGHTS,
     HIGH_DIVIDEND_TICKERS,
     INITIAL_CAPITAL_TWD,
+    KNOWN_TW_ETF_SPLITS,
     MARKET_CAP_TICKERS,
+    SEMI_CORE_ETF_TICKERS,
     calc_trade_costs,
     classify_asset_type,
+    compute_dynamic_target_weights,
+    compute_regime_signal_from_series,
+    compute_tsmc_lookthrough_pct,
     is_excluded_ticker,
+    project_weights_to_bands,
 )
 from paper_portfolio_data import CORE_UNIVERSE  # noqa: E402
-import paper_portfolio_rules as ppr  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# 分類常數與穿透式台積電 (2330) 權重表（對齊 twfin_intelligence.db etf_holdings）
+# 分類常數與穿透式台積電 (2330) 權重表（與 backend/paper_portfolio.py 單一來源對齊）
 # ---------------------------------------------------------------------------
-V2_MARKET_CAP_TICKERS = ("0050", "006208")
-V2_SEMI_CORE_TICKERS = ("0052",)
-V2_HIGH_DIV_TICKERS = ("00713", "0056", "00878", "00919")
+V2_MARKET_CAP_TICKERS = MARKET_CAP_TICKERS
+V2_SEMI_CORE_TICKERS = SEMI_CORE_ETF_TICKERS
+V2_HIGH_DIV_TICKERS = HIGH_DIVIDEND_TICKERS
 
 V2_CATEGORIES = (
     ("market_cap", "市值型核心", V2_MARKET_CAP_TICKERS),
@@ -70,27 +77,6 @@ DEFAULT_TICKER_NAMES = {
     "00919": "群益台灣精選高息",
 }
 
-# 來源：twfin_intelligence.db etf_holdings (as_of 2026-11-20 投信公開月報穿透對齊)
-DEFAULT_TSMC_WEIGHTS = {
-    "2330": 1.000,
-    "0052": 0.632,
-    "006208": 0.569,
-    "0050": 0.568,
-    "00891": 0.204,
-    "0056": 0.000,
-    "00713": 0.000,
-    "00878": 0.000,
-    "00919": 0.000,
-}
-
-# 已知台股核心 ETF 官方分割事件 (ticker, 恢復交易生效日 ISO, 分割倍數)
-# - 0050：2025-06-11~17 暫停交易，2025-06-18 以 1 拆 4 恢復交易 (188.65 -> 47.57)
-# - 0052：2025-11-19~25 暫停交易，2025-11-26 以 1 拆 7 恢復交易 (245.30 -> 35.35)
-KNOWN_TW_ETF_SPLITS = (
-    ("0050", "2025-06-18", 4.0),
-    ("0052", "2025-11-26", 7.0),
-)
-
 # 站內靜態 ETF 特性（用於點時間 Model A 代理計算）
 DEFAULT_ETF_STATIC = {
     "0050": {"ter": 0.14, "tracking_error": 0.08, "top10": 77.9, "max_single": 56.8},
@@ -101,25 +87,6 @@ DEFAULT_ETF_STATIC = {
     "0056": {"ter": 0.30, "tracking_error": 0.20, "top10": 32.0, "max_single": 4.2},
     "00878": {"ter": 0.25, "tracking_error": 0.18, "top10": 34.0, "max_single": 5.1},
     "00919": {"ter": 0.30, "tracking_error": 0.22, "top10": 52.0, "max_single": 10.5},
-}
-
-# 三大類彈性區間設定 (min_pct, neutral_pct, max_pct)，中性合計必為 100.0%
-BAND_PROFILES = {
-    "narrow": {
-        "market_cap": (40.0, 47.5, 55.0),
-        "semi_core": (15.0, 22.5, 30.0),
-        "high_div": (22.5, 30.0, 37.5),
-    },
-    "standard": {
-        "market_cap": (30.0, 47.5, 65.0),
-        "semi_core": (10.0, 22.5, 40.0),
-        "high_div": (15.0, 30.0, 45.0),
-    },
-    "wide": {
-        "market_cap": (25.0, 47.5, 70.0),
-        "semi_core": (5.0, 22.5, 45.0),
-        "high_div": (10.0, 30.0, 55.0),
-    },
 }
 
 RF_ANNUAL_DEFAULT = 0.017
@@ -294,232 +261,36 @@ class _PointInTimeIndex:
         return [(self.flow_dates[i], self.flow_vals[i]) for i in range(start_idx, end_idx)]
 
 
-def _clamp(val, lo=-1.0, hi=1.0):
-    return max(lo, min(hi, float(val)))
-
-
-def _lin_map(x, x0, y0, x1, y1):
-    if x is None:
-        return None
-    if x0 == x1:
-        return y0
-    t = max(0.0, min(1.0, (float(x) - float(x0)) / (float(x1) - float(x0))))
-    return y0 + (y1 - y0) * t
-
-
-def _simple_ma(values, window):
-    if len(values) < window:
-        return None
-    return sum(values[-window:]) / float(window)
-
-
-def _pct_return(values, lookback):
-    if len(values) <= lookback or not values[-1 - lookback]:
-        return None
-    return (values[-1] / values[-1 - lookback] - 1.0) * 100.0
-
-
-def compute_regime_signal(pit, as_of_date, policy=None):
+def compute_regime_signal(pit, as_of_date, policy=None, include_foreign_flow=True):
     """
-    嚴格無未來資料（僅用 < as_of_date）計算複合景氣/風險情緒訊號：
-    回傳 dict：{
-      regime_score: [-1, +1]（正=偏多成長，負=偏空防禦）,
-      semi_tilt: [-1, +1]（正=半導體強於大盤，負=市值核心優於半導體）,
-      components: {...},
-      signals_used: [...]
-    }
+    嚴格無未來資料（僅用 < as_of_date）計算複合景氣/風險情緒訊號，
+    委派至單一來源 compute_regime_signal_from_series，確保回測與實盤零漂移。
     """
     pol = policy or V2PolicyConfig()
-    components = {}
-    weighted_terms = []
-
-    # 1. 大盤均線趨勢與乖離（權重 0.35）
     tx = pit.taiex_before(as_of_date, limit=130)
-    if len(tx) >= 20:
-        tx_closes = [c for _d, c in tx]
-        last_tx = tx_closes[-1]
-        ma20 = _simple_ma(tx_closes, 20)
-        ma60 = _simple_ma(tx_closes, 60) if len(tx_closes) >= 60 else ma20
-        bias60 = (last_tx / ma60 - 1.0) * 100.0 if ma60 else 0.0
-        ma_spread = (ma20 / ma60 - 1.0) * 100.0 if (ma20 and ma60) else 0.0
-        trend_raw = 0.70 * _lin_map(bias60, -6.0, -1.0, 6.0, 1.0) + 0.30 * _lin_map(ma_spread, -4.0, -1.0, 4.0, 1.0)
-        # 極端正乖離過熱保護（> +12% 溫和降溫，避免追高）
-        if bias60 > 12.0:
-            overheat_pen = min(0.45, (bias60 - 12.0) * 0.04)
-            trend_raw -= overheat_pen
-        s_trend = round(_clamp(trend_raw), 4)
-        components["taiex_bias60_pct"] = round(bias60, 2)
-        components["taiex_trend_score"] = s_trend
-        weighted_terms.append((0.35, s_trend, "taiex_trend"))
-
-    # 2. FRED VIX 恐慌指標（權重 0.25）
     vix_pts = pit.macro_before("VIXCLS", as_of_date, limit=25)
-    if vix_pts:
-        vix_val = vix_pts[-1][1]
-        if vix_val <= 20.0:
-            s_vix = _lin_map(vix_val, 13.0, 1.0, 20.0, 0.0)
-        else:
-            s_vix = _lin_map(vix_val, 20.0, 0.0, 32.0, -1.0)
-        s_vix = round(_clamp(s_vix), 4)
-        components["vix"] = round(vix_val, 2)
-        components["vix_score"] = s_vix
-        weighted_terms.append((0.25, s_vix, "vix"))
-
-    # 3. FRED 美債 10Y 殖利率壓力（權重 0.15）
     dgs10_pts = pit.macro_before("DGS10", as_of_date, limit=25)
-    if dgs10_pts:
-        y_now = dgs10_pts[-1][1]
-        y_level_score = _lin_map(y_now, 3.6, 1.0, 5.0, -1.0)
-        if len(dgs10_pts) >= 20:
-            y_chg = y_now - dgs10_pts[-20][1]
-            y_chg_score = _lin_map(y_chg, -0.45, 1.0, 0.45, -1.0)
-            s_y10 = 0.50 * y_level_score + 0.50 * y_chg_score
-            components["us10y_20d_chg"] = round(y_chg, 3)
-        else:
-            s_y10 = y_level_score
-        s_y10 = round(_clamp(s_y10), 4)
-        components["us10y"] = round(y_now, 3)
-        components["us10y_score"] = s_y10
-        weighted_terms.append((0.15, s_y10, "us10y"))
-
-    # 4. 成長 vs 防禦相對動能（權重 0.15）與半導體相對強弱 semi_tilt
     mcap_ser = pit.split_adjusted_closes_before(pol.market_cap_primary, as_of_date, limit=80)
     semi_ser = pit.split_adjusted_closes_before(pol.semi_core_primary, as_of_date, limit=80)
     hdiv_ser = pit.split_adjusted_closes_before(pol.defensive_high_div_ticker, as_of_date, limit=80)
-    mcap_closes = [x[1] for x in mcap_ser]
-    semi_closes = [x[1] for x in semi_ser]
-    hdiv_closes = [x[1] for x in hdiv_ser]
-
-    lb = 60 if (len(mcap_closes) > 60 and len(hdiv_closes) > 60) else 20
-    r_mcap = _pct_return(mcap_closes, lb)
-    r_hdiv = _pct_return(hdiv_closes, lb)
-    if r_mcap is not None and r_hdiv is not None:
-        spread_gh = r_mcap - r_hdiv
-        s_rel = round(_clamp(_lin_map(spread_gh, -10.0, -1.0, 10.0, 1.0)), 4)
-        components["growth_vs_defensive_spread_pct"] = round(spread_gh, 2)
-        components["rel_momentum_score"] = s_rel
-        weighted_terms.append((0.15, s_rel, "rel_momentum"))
-
-    semi_tilt = 0.0
-    lb_s = 60 if (len(semi_closes) > 60 and len(mcap_closes) > 60) else 20
-    r_semi = _pct_return(semi_closes, lb_s)
-    r_mcap_s = _pct_return(mcap_closes, lb_s)
-    if r_semi is not None and r_mcap_s is not None:
-        semi_spread = r_semi - r_mcap_s
-        semi_tilt = round(_clamp(_lin_map(semi_spread, -8.0, -1.0, 8.0, 1.0)), 4)
-        components["semi_vs_mcap_spread_pct"] = round(semi_spread, 2)
-
-    # 5. 外資 5 日累積買賣超（若有歷史資料，權重 0.10）
     flows = pit.flows_before(as_of_date, limit=5)
-    if flows:
-        f5 = sum(v for _d, v in flows)
-        s_flow = round(_clamp(_lin_map(f5, -60.0, -1.0, 60.0, 1.0)), 4)
-        components["foreign_5d_bil"] = round(f5, 2)
-        components["foreign_flow_score"] = s_flow
-        weighted_terms.append((0.10, s_flow, "foreign_flow"))
 
-    if weighted_terms:
-        w_sum = sum(w for w, _v, _name in weighted_terms)
-        regime = sum(w * v for w, v, _name in weighted_terms) / w_sum
-        regime = round(_clamp(regime), 4)
-    else:
-        regime = 0.0
-
-    return {
-        "regime_score": regime,
-        "semi_tilt": semi_tilt,
-        "components": components,
-        "signals_used": [name for _w, _v, name in weighted_terms],
-    }
-
-
-def project_weights_to_bands(raw_weights, bands):
-    """
-    將目標權重投影至各類 [min_pct, max_pct] 區間內並精確正規化總和至 100.0%。
-    """
-    keys = list(bands.keys())
-    mins = {k: float(bands[k][0]) for k in keys}
-    maxs = {k: float(bands[k][2]) for k in keys}
-    if sum(mins.values()) > 100.0 + 1e-6 or sum(maxs.values()) < 100.0 - 1e-6:
-        raise ValueError(f"彈性區間無可行解：{bands}")
-
-    w = {k: max(mins[k], min(maxs[k], float(raw_weights.get(k, 0.0)))) for k in keys}
-    for _ in range(20):
-        diff = 100.0 - sum(w.values())
-        if abs(diff) < 1e-9:
-            break
-        if diff > 0:
-            free = [k for k in keys if w[k] < maxs[k] - 1e-9]
-            if not free:
-                break
-            cap_total = sum(maxs[k] - w[k] for k in free)
-            for k in free:
-                add = diff * ((maxs[k] - w[k]) / cap_total) if cap_total > 0 else diff / len(free)
-                w[k] = min(maxs[k], w[k] + add)
-        else:
-            free = [k for k in keys if w[k] > mins[k] + 1e-9]
-            if not free:
-                break
-            room_total = sum(w[k] - mins[k] for k in free)
-            for k in free:
-                sub = (-diff) * ((w[k] - mins[k]) / room_total) if room_total > 0 else (-diff) / len(free)
-                w[k] = max(mins[k], w[k] - sub)
-
-    # 最後微調捨入誤差，保證總和 = 100.00
-    rounded = {k: round(w[k], 4) for k in keys}
-    resid = round(100.0 - sum(rounded.values()), 4)
-    if abs(resid) > 0:
-        for k in keys:
-            cand = round(rounded[k] + resid, 4)
-            if mins[k] - 1e-6 <= cand <= maxs[k] + 1e-6:
-                rounded[k] = cand
-                break
-    return rounded
-
-
-def compute_dynamic_target_weights(regime_score, semi_tilt, bands):
-    """
-    依複合訊號 regime_score ∈ [-1, +1] 與 semi_tilt ∈ [-1, +1] 計算三大類動態目標權重（總和 100%）。
-    - 防禦期（regime_score < 0）絕不退回現金，改將權重輪動至高股息防禦（最高達 high_div max）。
-    - 偏多期（regime_score > 0）拉高市值核心與半導體核心，並依 semi_tilt 分配兩者比重。
-    """
-    s = _clamp(regime_score, -1.0, 1.0)
-    st = _clamp(semi_tilt, -1.0, 1.0)
-
-    hd_min, hd_mid, hd_max = bands["high_div"]
-    mc_min, mc_mid, mc_max = bands["market_cap"]
-    sc_min, sc_mid, sc_max = bands["semi_core"]
-
-    # 高股息防禦：s = +1 -> hd_min；s = 0 -> hd_mid；s = -1 -> hd_max
-    if s >= 0:
-        w_hd = hd_mid - s * (hd_mid - hd_min)
-    else:
-        w_hd = hd_mid + (-s) * (hd_max - hd_mid)
-
-    growth_budget = 100.0 - w_hd
-    base_growth = mc_mid + sc_mid
-    base_semi_share = (sc_mid / base_growth) if base_growth > 0 else 0.32
-    # 偏多且半導體動能領先時調高半導體占成長部位之比例，偏空時偏向較穩健的市值核心
-    semi_share = _clamp(base_semi_share + 0.08 * s + 0.07 * st, 0.15, 0.52)
-    w_sc = growth_budget * semi_share
-    w_mc = growth_budget - w_sc
-
-    return project_weights_to_bands(
-        {"market_cap": w_mc, "semi_core": w_sc, "high_div": w_hd},
-        bands,
+    res = compute_regime_signal_from_series(
+        taiex_closes=[c for _d, c in tx],
+        vix_val=vix_pts[-1][1] if vix_pts else None,
+        dgs10_vals=[v for _d, v in dgs10_pts],
+        mcap_closes=[x[1] for x in mcap_ser],
+        semi_closes=[x[1] for x in semi_ser],
+        hdiv_closes=[x[1] for x in hdiv_ser],
+        foreign_flows_5d=[{"date": d, "foreign_billion": v} for d, v in reversed(flows)],
+        include_foreign_flow=include_foreign_flow,
     )
-
-
-def compute_tsmc_lookthrough_pct(holdings, total_nav, tsmc_weights=None):
-    """計算投組跨持股之台積電（2330）穿透式總曝險百分比。"""
-    if not holdings or not total_nav or total_nav <= 0:
-        return 0.0
-    wmap = tsmc_weights or DEFAULT_TSMC_WEIGHTS
-    exp_twd = 0.0
-    for code, h in holdings.items():
-        mv = float(h.get("market_value_twd") or 0.0)
-        exp_twd += mv * float(wmap.get(code, 0.0))
-    return round((exp_twd / float(total_nav)) * 100.0, 2)
+    return {
+        "regime_score": res["regime_score"],
+        "semi_tilt": res["semi_tilt"],
+        "components": res["components"],
+        "signals_used": res["signals_used"],
+    }
 
 
 def compute_pit_etf_scores(pit, as_of_date):
@@ -1053,6 +824,8 @@ def run_baseline_b(
     fee_config=None,
     tsmc_soft_warning_pct=45.0,
 ):
+    import paper_portfolio_rules as ppr
+
     dates = _select_backtest_dates(dataset, start_date=start_date, end_date=end_date)
     pit = _PointInTimeIndex(dataset)
     ledger = _SimLedger(
@@ -1137,6 +910,7 @@ def run_baseline_b(
             "tracked_assets": tracked_assets,
             "macro_highlights": macro_hl,
             "rebalance_alerts": [],
+            "policy": {"v2_config": {"mode": "v1_legacy"}},
         }
 
         decision = ppr.evaluate_rule_based_decision(brief)

@@ -355,6 +355,12 @@ def collect_market_snapshot(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, co
         ],
         "tracked_assets": core_list,
         "macro_highlights": list(bucket["macro_map"].values()),
+        "regime_inputs": collect_regime_inputs(
+            conn=None if own_conn else conn,
+            data_json_path=data_json_path,
+            macro_map=bucket["macro_map"],
+            flow_rows=bucket["flow_rows"],
+        ),
     }
 
 
@@ -400,3 +406,171 @@ def collect_taiex_series(conn=None, data_json_path=DEFAULT_DATA_JSON_PATH, limit
     if limit and len(ordered) > limit:
         ordered = ordered[-limit:]
     return [[d, v] for d, v in ordered]
+
+
+def _apply_known_etf_splits(date_price_pairs, ticker, known_splits=(("0050", "2025-06-18", 4.0), ("0052", "2025-11-26", 7.0))):
+    """將早於已知分割生效日的歷史收盤價向後對齊至目前股本口徑，避免動能指標誤判分割缺口。"""
+    code = str(ticker or "").upper()
+    splits = [(sd, float(r)) for t, sd, r in known_splits if str(t).upper() == code and float(r) > 0]
+    if not splits or not date_price_pairs:
+        return list(date_price_pairs)
+    latest_d = date_price_pairs[-1][0]
+    active_splits = [(sd, r) for sd, r in splits if sd <= latest_d]
+    if not active_splits:
+        return list(date_price_pairs)
+    out = []
+    for d, px in date_price_pairs:
+        adj = float(px)
+        for sd, r in active_splits:
+            if d < sd:
+                adj = adj / r
+        out.append((d, round(adj, 4)))
+    return out
+
+
+def collect_regime_inputs(
+    conn=None,
+    data_json_path=DEFAULT_DATA_JSON_PATH,
+    macro_map=None,
+    flow_rows=None,
+    taiex_series=None,
+):
+    """
+    收集 v2 Regime 訊號所需之歷史序列（完全離線、SQLite 與 docs/data.json 雙軌補齊）：
+    - taiex_closes: 最近 130 日加權收盤
+    - vix: 最新 VIX 值
+    - dgs10_series: 最近 25 筆美債 10Y 殖利率
+    - etf_closes: {"0050": [...], "0052": [...], "00713": [...]}（已對齊分割口徑）
+    - foreign_flows_5d: 最近 5 日 TWSE BFI82U 外資買賣超（億元，供 shadow mode 記錄）
+    """
+    etf_codes = ("0050", "0052", "00713")
+    etf_by_date = {c: {} for c in etf_codes}
+    dgs10_by_date = {}
+    vix_val = None
+    flows_out = []
+
+    own_conn = conn is None
+    if own_conn:
+        try:
+            conn = get_connection()
+        except Exception:  # noqa: BLE001
+            conn = None
+
+    try:
+        if taiex_series is None:
+            taiex_series = collect_taiex_series(conn=conn, data_json_path=data_json_path, limit=130)
+
+        if conn is not None:
+            for code in etf_codes:
+                for r in _safe_query(
+                    conn,
+                    "SELECT trade_date, close_price FROM etf_price_history WHERE etf_code = ? ORDER BY trade_date DESC LIMIT 90",
+                    (code,),
+                ):
+                    iso = to_iso_date(r.get("trade_date"))
+                    px = r.get("close_price")
+                    if iso and px is not None and float(px) > 0:
+                        etf_by_date[code][iso] = float(px)
+
+            for r in _safe_query(
+                conn,
+                """
+                SELECT period_covered, cleaned_value
+                FROM macro_observations
+                WHERE metric_code = 'US_10Y_YIELD'
+                ORDER BY period_covered DESC LIMIT 25
+                """,
+            ):
+                per = str(r.get("period_covered") or "").strip()
+                val = r.get("cleaned_value")
+                if per and val is not None:
+                    dgs10_by_date[per] = float(val)
+
+            if macro_map is None:
+                vrows = _safe_query(
+                    conn,
+                    """
+                    SELECT cleaned_value FROM macro_observations
+                    WHERE metric_code = 'INTL_VIX'
+                    ORDER BY period_covered DESC LIMIT 1
+                    """,
+                )
+                if vrows and vrows[0].get("cleaned_value") is not None:
+                    vix_val = float(vrows[0]["cleaned_value"])
+
+            if flow_rows is None:
+                flow_rows = _safe_query(
+                    conn,
+                    """
+                    SELECT period_label, foreign_net_billion
+                    FROM institutional_flows
+                    WHERE period_type = 'DAILY'
+                    ORDER BY period_label DESC LIMIT 5
+                    """,
+                )
+    finally:
+        if own_conn and conn is not None:
+            conn.close()
+
+    if macro_map and isinstance(macro_map, dict):
+        v_entry = macro_map.get("INTL_VIX") or {}
+        if v_entry.get("value") is not None:
+            vix_val = float(v_entry["value"])
+        y_entry = macro_map.get("US_10Y_YIELD") or {}
+        if y_entry.get("value") is not None and y_entry.get("period"):
+            dgs10_by_date.setdefault(str(y_entry["period"]), float(y_entry["value"]))
+
+    if data_json_path and os.path.exists(data_json_path):
+        try:
+            with open(data_json_path, "r", encoding="utf-8") as f:
+                dj = json.load(f)
+            for e in (dj.get("etf_center") or {}).get("etfs") or []:
+                code = e.get("etf_code")
+                if code not in etf_by_date:
+                    continue
+                curve = ((e.get("live") or {}).get("curve")) or []
+                for pt in curve:
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        iso = to_iso_date(pt[0])
+                        if iso and pt[1] is not None and float(pt[1]) > 0 and iso not in etf_by_date[code]:
+                            etf_by_date[code][iso] = float(pt[1])
+            ms = (dj.get("macro_series") or {}).get("US_10Y_YIELD") or []
+            for pt in ms[-25:]:
+                per = str(pt.get("period_covered") or "").strip()
+                val = pt.get("cleaned_value")
+                if per and val is not None and per not in dgs10_by_date:
+                    dgs10_by_date[per] = float(val)
+            if vix_val is None:
+                for m in dj.get("macro_latest") or []:
+                    if m.get("metric_code") == "INTL_VIX" and m.get("cleaned_value") is not None:
+                        vix_val = float(m["cleaned_value"])
+                        break
+            if not flow_rows:
+                dj_flows = [r for r in (dj.get("institutional_flows") or []) if r.get("period_type") == "DAILY"]
+                flow_rows = sorted(dj_flows, key=lambda r: r.get("period_label") or "", reverse=True)[:5]
+        except Exception:  # noqa: BLE001
+            pass
+
+    for r in flow_rows or []:
+        fval = r.get("foreign_net_billion") if "foreign_net_billion" in r else r.get("foreign_billion")
+        if fval is not None:
+            dt = to_iso_date(r.get("period_label") or r.get("date")) or str(r.get("period_label") or r.get("date") or "")
+            flows_out.append({"date": dt, "foreign_billion": float(fval)})
+
+    etf_closes = {}
+    for code in etf_codes:
+        pairs = sorted(etf_by_date[code].items())[-90:]
+        adj = _apply_known_etf_splits(pairs, code)
+        etf_closes[code] = [px for _d, px in adj]
+
+    taiex_closes = [float(pt[1]) for pt in (taiex_series or [])[-130:] if isinstance(pt, (list, tuple)) and len(pt) >= 2 and pt[1]]
+    dgs10_series = [val for _per, val in sorted(dgs10_by_date.items())[-25:]]
+
+    return {
+        "taiex_closes": taiex_closes,
+        "taiex_dates": [str(pt[0])[:10] for pt in (taiex_series or []) if isinstance(pt, (list, tuple)) and len(pt) >= 2],
+        "vix": vix_val,
+        "dgs10_series": dgs10_series,
+        "etf_closes": etf_closes,
+        "foreign_flows_5d": flows_out[:5],
+    }

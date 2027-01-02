@@ -1,4 +1,5 @@
 """長天期模擬投資組合引擎與雲端 AI 決策模組測試 (全離線)"""
+import copy
 import json
 import os
 import shutil
@@ -405,11 +406,13 @@ class TestCloudAIManager(unittest.TestCase):
         self.assertIn("tracked_assets", snap)
 
     def test_compute_risk_and_guardrails(self):
+        # v1_legacy 路徑：維持既有 35% 單檔、10,000 股息與 10% 現金緩衝護欄
         state = {
             "initial_capital_twd": 1_000_000.0,
             "cash_twd": 50_000.0,
             "pending_high_div_cash_twd": 12_500.0,
             "totals": {"total_nav_twd": 1_020_000.0},
+            "policy": {"v2_config": {"mode": "v1_legacy"}},
             "holdings": {
                 "0050": {"ticker": "0050", "weight_pct": 60.0},
                 "2330": {"ticker": "2330", "weight_pct": 35.1},
@@ -482,7 +485,7 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _base_brief(self, cash=697_742.0, pending_div=0.0, holdings=None, last_trade_date="2026-12-10", taiex_chg=0.44):
+    def _base_brief(self, cash=697_742.0, pending_div=0.0, holdings=None, last_trade_date="2026-12-10", taiex_chg=0.44, mode="v1_legacy"):
         hs = holdings if holdings is not None else [
             {"ticker": "0050", "name": "元大台灣50", "shares": 2000, "last_price": 90.0, "market_value_twd": 180_000.0, "weight_pct": 18.07, "unrealized_pnl_pct": -1.29},
             {"ticker": "00713", "name": "元大台灣高息低波", "shares": 2000, "last_price": 59.1, "market_value_twd": 118_200.0, "weight_pct": 11.87, "unrealized_pnl_pct": -1.42},
@@ -492,6 +495,7 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
         return {
             "as_of_date": "2026-12-18",
             "last_trade_date": last_trade_date,
+            "policy": {"v2_config": {"mode": mode}},
             "portfolio": {
                 "cash_twd": cash,
                 "pending_high_div_cash_twd": pending_div,
@@ -647,6 +651,391 @@ class TestRuleBasedPortfolioManager(unittest.TestCase):
         dec_stale = ppr.evaluate_rule_based_decision(stale_brief)
         self.assertIn("資料過舊", dec_stale["briefing_md"])
         self.assertNotIn("SMH $431.04", dec_stale["briefing_md"])
+
+
+class TestV2FlexibleFullPolicyAndEngine(unittest.TestCase):
+    """Step 2 彈性滿倉 v2：外置 policy 驗證、無稅費過渡、零現金換股、穿透 2330 護欄與 BFI82U shadow 模式測試"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="twfin_pp_v2_")
+        self.state_path = os.path.join(self.tmp, "portfolio_state.json")
+        self.log_path = os.path.join(self.tmp, "trade_log.csv")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _v2_assets(self):
+        return [
+            {"ticker": "0050", "name": "元大台灣50", "asset_type": "ETF", "close_price": 90.9, "change_pct": 0.1, "score_a": 68.0, "score_b": 55.0},
+            {"ticker": "006208", "name": "富邦台50", "asset_type": "ETF", "close_price": 202.0, "change_pct": 0.2, "score_a": 65.0, "score_b": 52.0},
+            {"ticker": "0052", "name": "富邦科技", "asset_type": "ETF", "close_price": 52.5, "change_pct": 0.3, "score_a": 64.0, "score_b": 54.0},
+            {"ticker": "2330", "name": "台積電", "asset_type": "STOCK", "close_price": 2150.0, "change_pct": 0.5, "pe_ratio": 22.0, "rev_yoy_pct": 35.0},
+            {"ticker": "00713", "name": "元大台灣高息低波", "asset_type": "ETF", "close_price": 58.35, "change_pct": 0.1, "score_a": 66.0, "score_b": 56.0},
+            {"ticker": "0056", "name": "元大高股息", "asset_type": "ETF", "close_price": 45.46, "change_pct": 0.1, "score_a": 61.0, "score_b": 50.0},
+            {"ticker": "00406A", "name": "主動高息", "asset_type": "ETF", "close_price": 15.0, "change_pct": -4.0, "score_a": 99.0, "score_b": 99.0},
+            {"ticker": "00631L", "name": "台灣50正2", "asset_type": "ETF", "close_price": 250.0, "change_pct": -4.0, "score_a": 99.0, "score_b": 99.0},
+        ]
+
+    def test_v2_policy_defaults_legacy_compat_and_strict_validation(self):
+        import paper_portfolio_backtest as ppb
+
+        # 分類常數單一來源對齊：0052 專歸 semi_core，不再重複於 MARKET_CAP_TICKERS
+        self.assertEqual(pp.MARKET_CAP_TICKERS, ("0050", "006208"))
+        self.assertEqual(pp.MARKET_CAP_TICKERS, ppb.V2_MARKET_CAP_TICKERS)
+        self.assertEqual(pp.SEMI_CORE_ETF_TICKERS, ppb.V2_SEMI_CORE_TICKERS)
+        self.assertNotIn("0052", pp.MARKET_CAP_TICKERS)
+        self.assertEqual(pp.classify_v2_category("0052"), "semi_core")
+        self.assertEqual(pp.classify_v2_category("2330"), "semi_core")
+        self.assertEqual(pp.classify_v2_category("0050"), "market_cap")
+        self.assertEqual(pp.classify_v2_category("00713"), "high_div")
+
+        # 舊 state 缺 v2_config 或僅含部分欄位時自動補齊預設值
+        legacy_state = {"policy": {"horizon": "old"}, "holdings": {}, "cash_twd": 1_000_000.0}
+        resolved = pp.resolve_v2_config(legacy_state)
+        self.assertEqual(resolved, pp.DEFAULT_V2_CONFIG)
+        partial = pp.resolve_v2_config({"policy": {"v2_config": {"band_profile": "wide"}}})
+        self.assertEqual(partial["band_profile"], "wide")
+        self.assertEqual(partial["cooldown_trading_days"], 30)
+        self.assertEqual(partial["high_div_mix"], {"00713": 0.7, "0056": 0.3})
+
+        # 合法更新通過並保留未變動鍵
+        ok = pp.validate_v2_policy_update({
+            "band_profile": "narrow",
+            "regime_tilt": "defensive",
+            "cooldown_trading_days": 45,
+            "min_trade_amount_twd": 80000,
+            "min_drift_pct": 7.5,
+            "dividend_reinvest_threshold_twd": 2000,
+            "tsmc_soft_warning_pct": 48.0,
+            "high_div_mix": {"00713": 0.65, "0056": 0.35},
+            "keep_legacy_2330": True,
+        })
+        self.assertEqual(ok["band_profile"], "narrow")
+        self.assertEqual(ok["cooldown_trading_days"], 45)
+        self.assertEqual(ok["high_div_mix"], {"00713": 0.65, "0056": 0.35})
+
+        # 越界、非法列舉、未知欄位、錯誤型別一律拒絕
+        bad_cases = [
+            {},
+            {"unknown_field": 123},
+            {"mode": "v3_turbo"},
+            {"band_profile": "ultra"},
+            {"regime_tilt": "aggressive"},
+            {"cooldown_trading_days": 14},
+            {"cooldown_trading_days": 61},
+            {"cooldown_trading_days": 20.5},
+            {"cooldown_trading_days": True},
+            {"min_trade_amount_twd": 29999},
+            {"min_trade_amount_twd": 120001},
+            {"min_drift_pct": 3.9},
+            {"min_drift_pct": 10.1},
+            {"dividend_reinvest_threshold_twd": 1499},
+            {"dividend_reinvest_threshold_twd": 5001},
+            {"tsmc_soft_warning_pct": 39.5},
+            {"tsmc_soft_warning_pct": 55.5},
+            {"high_div_mix": {"00406A": 1.0}},
+            {"high_div_mix": {"0050": 1.0}},
+            {"high_div_mix": {"00713": 0.6, "0056": 0.6}},
+            {"keep_legacy_2330": "yes"},
+        ]
+        for bad in bad_cases:
+            with self.assertRaises(pp.InvalidPolicyError, msg=f"應拒絕非法設定：{bad}"):
+                pp.validate_v2_policy_update(bad)
+
+    def test_cli_update_policy_env_preserves_holdings_and_logs(self):
+        import subprocess
+
+        state = pp.create_initial_state()
+        state["cash_twd"] = 184962.0
+        state["holdings"]["2330"] = {
+            "ticker": "2330", "name": "台積電", "asset_type": "STOCK", "shares": 80,
+            "avg_cost": 2066.7625, "last_price": 2150.0, "first_buy_date": "2026-12-23",
+            "market_value_twd": 172000.0, "unrealized_pnl_twd": 6659.0, "unrealized_pnl_pct": 4.03, "weight_pct": 17.03,
+        }
+        pp.save_state(state, self.state_path)
+        pp.ensure_csv_header(self.log_path)
+
+        env = dict(os.environ)
+        env.update({
+            "INPUT_ACTION": "UPDATE_POLICY",
+            "INPUT_POLICY_JSON": json.dumps({"band_profile": "wide", "cooldown_trading_days": 40, "tsmc_soft_warning_pct": 47.0}),
+        })
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "backend", "paper_portfolio.py"),
+             "--apply-env", "--state-path", self.state_path, "--log-path", self.log_path],
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["action"], "UPDATE_POLICY")
+        self.assertEqual(out["v2_config"]["band_profile"], "wide")
+        self.assertEqual(out["v2_config"]["cooldown_trading_days"], 40)
+
+        with open(self.state_path, "r", encoding="utf-8") as f:
+            after = json.load(f)
+        self.assertEqual(after["holdings"]["2330"]["shares"], 80)
+        self.assertEqual(after["cash_twd"], 184962.0)
+        self.assertEqual(pp.read_trade_logs(self.log_path), [])  # Policy 更新不寫入成交日誌
+
+    def test_v2_tax_free_transition_keeps_80_2330_and_fills_185k_cash(self):
+        import paper_portfolio_rules as ppr
+
+        # 重現現行真實帳本：3900 股 0050 + 2000 股 00713 + 80 股 2330 + 4000 股 0056 + NT$ 184,962 現金
+        holdings = {
+            "0050": {"ticker": "0050", "name": "元大台灣50", "asset_type": "ETF", "shares": 3900, "avg_cost": 90.6415, "last_price": 90.9, "first_buy_date": "2026-12-10", "market_value_twd": 354510.0, "unrealized_pnl_twd": 1008.15, "unrealized_pnl_pct": 0.29, "weight_pct": 35.1},
+            "00713": {"ticker": "00713", "name": "元大台灣高息低波", "asset_type": "ETF", "shares": 2000, "avg_cost": 59.951, "last_price": 58.35, "first_buy_date": "2026-12-10", "market_value_twd": 116700.0, "unrealized_pnl_twd": -3202.0, "unrealized_pnl_pct": -2.67, "weight_pct": 11.55},
+            "2330": {"ticker": "2330", "name": "台積電", "asset_type": "STOCK", "shares": 80, "avg_cost": 2066.7625, "last_price": 2150.0, "first_buy_date": "2026-12-23", "market_value_twd": 172000.0, "unrealized_pnl_twd": 6659.0, "unrealized_pnl_pct": 4.03, "weight_pct": 17.03},
+            "0056": {"ticker": "0056", "name": "元大高股息", "asset_type": "ETF", "shares": 4000, "avg_cost": 44.6983, "last_price": 45.46, "first_buy_date": "2026-12-28", "market_value_twd": 181840.0, "unrealized_pnl_twd": 3046.8, "unrealized_pnl_pct": 1.7, "weight_pct": 18.0},
+        }
+        state = pp.create_initial_state()
+        state["cash_twd"] = 184962.0
+        state["holdings"] = holdings
+        state["totals"]["market_value_twd"] = 825050.0
+        state["totals"]["total_nav_twd"] = 1010012.0
+
+        brief = {
+            "as_of_date": "2027-01-04",
+            "last_trade_date": "2026-12-28",
+            "trading_days_since_rebalance": 3,
+            "policy": {"v2_config": {**pp.DEFAULT_V2_CONFIG, "regime_tilt": "balanced"}},
+            "portfolio": {
+                "cash_twd": 184962.0,
+                "pending_high_div_cash_twd": 2500.0,
+                "holdings": list(holdings.values()),
+                "totals": state["totals"],
+                "benchmark_0050": state["benchmark_0050"],
+            },
+            "market_index": {"發行量加權股價指數": {"close_index": 38835.0, "change_pct": 0.1}},
+            "institutional_flows_5d": [{"date": "2027-01-04", "foreign_billion": -50.0, "total_billion": -40.0}],
+            "tracked_assets": self._v2_assets(),
+            "macro_highlights": [],
+            "rebalance_alerts": [],
+        }
+
+        dec = ppr.evaluate_rule_based_decision(brief)
+        self.assertEqual(dec["action"], "BUY")
+        self.assertTrue(all(o["action"] == "BUY" for o in dec["orders"]))  # 零賣出、無稅費過渡
+        bought_tickers = {o["ticker"] for o in dec["orders"]}
+        self.assertIn("0050", bought_tickers)  # 補市值核心缺口
+        self.assertIn("0052", bought_tickers)  # 新增半導體優先 0052，不買 2330
+        self.assertNotIn("2330", bought_tickers)
+        self.assertFalse(bought_tickers & pp.EXCLUDED_TICKERS)
+
+        prices = {a["ticker"]: a["close_price"] for a in self._v2_assets()}
+        names = {a["ticker"]: a["name"] for a in self._v2_assets()}
+        new_state, rows = pp.validate_and_apply_decision(state, dec, prices, names)
+        self.assertEqual(new_state["holdings"]["2330"]["shares"], 80)  # 保留 80 股台積電不動
+        self.assertEqual(new_state["totals"]["total_tax_paid_twd"], 0)  # 零證交稅
+        self.assertLess(new_state["cash_twd"], 500.0)  # ~100% 滿倉
+
+        # 檢驗空手 100 萬首日建倉：高股息依 high_div_mix (00713 70% / 0056 30%) 配置
+        empty_brief = {
+            **brief,
+            "portfolio": {
+                "cash_twd": 1_000_000.0,
+                "pending_high_div_cash_twd": 0.0,
+                "holdings": [],
+                "totals": {"total_nav_twd": 1_000_000.0, "cum_return_pct": 0.0, "alpha_vs_0050_pct": 0.0},
+                "benchmark_0050": state["benchmark_0050"],
+            },
+        }
+        dec_empty = ppr.evaluate_rule_based_decision(empty_brief)
+        by_t = {o["ticker"]: o["shares"] * o["price"] for o in dec_empty["orders"]}
+        self.assertIn("00713", by_t)
+        self.assertIn("0056", by_t)
+        self.assertIn("0052", by_t)
+        self.assertIn("0050", by_t)
+        hd_total = by_t["00713"] + by_t["0056"]
+        self.assertAlmostEqual(by_t["00713"] / hd_total, 0.70, delta=0.03)
+        self.assertAlmostEqual(by_t["0056"] / hd_total, 0.30, delta=0.03)
+
+    def test_v2_dividend_reinvest_no_cooldown_and_same_day_zero_cash_rebalance(self):
+        import paper_portfolio_rules as ppr
+
+        # 1) 股息／現金 NT$ 3,500 >= 3,000，即使冷卻期僅 3 天也立即零股投入最欠配分類
+        hs_near_full = [
+            {"ticker": "0050", "name": "元大台灣50", "shares": 5200, "last_price": 90.9, "market_value_twd": 472680.0, "weight_pct": 47.27},
+            {"ticker": "0052", "name": "富邦科技", "shares": 4100, "last_price": 52.5, "market_value_twd": 215250.0, "weight_pct": 21.53},
+            {"ticker": "00713", "name": "元大台灣高息低波", "shares": 3700, "last_price": 58.35, "market_value_twd": 215895.0, "weight_pct": 21.59},
+            {"ticker": "0056", "name": "元大高股息", "shares": 2038, "last_price": 45.46, "market_value_twd": 92647.48, "weight_pct": 9.26},
+        ]
+        div_brief = {
+            "as_of_date": "2027-01-10",
+            "trading_days_since_rebalance": 3,
+            "policy": {"v2_config": {**pp.DEFAULT_V2_CONFIG, "regime_tilt": "balanced"}},
+            "portfolio": {
+                "cash_twd": 3527.52,
+                "pending_high_div_cash_twd": 3500.0,
+                "holdings": hs_near_full,
+                "totals": {"total_nav_twd": 1_000_000.0, "cum_return_pct": 0.0, "alpha_vs_0050_pct": 0.0},
+                "benchmark_0050": {"nav_twd": 1_000_000.0, "return_pct": 0.0},
+            },
+            "market_index": {"發行量加權股價指數": {"close_index": 38800.0, "change_pct": 0.0}},
+            "institutional_flows_5d": [],
+            "tracked_assets": self._v2_assets(),
+            "macro_highlights": [],
+            "rebalance_alerts": [],
+        }
+        dec_div = ppr.evaluate_rule_based_decision(div_brief)
+        self.assertEqual(dec_div["action"], "BUY")
+        self.assertEqual(dec_div["orders"][0]["ticker"], "0052")  # semi_core 缺口最大 (22.5 - 21.53)
+        self.assertGreater(dec_div["orders"][0]["shares"], 0)
+
+        # 2) 同日零現金換股（防禦期輪動至高息低波，不退回現金，且保留 2330）
+        hs_growth_heavy = [
+            {"ticker": "0050", "name": "元大台灣50", "shares": 6600, "last_price": 90.9, "market_value_twd": 599940.0, "weight_pct": 60.0},
+            {"ticker": "2330", "name": "台積電", "shares": 80, "last_price": 2150.0, "market_value_twd": 172000.0, "weight_pct": 17.2},
+            {"ticker": "0052", "name": "富邦科技", "shares": 1400, "last_price": 52.5, "market_value_twd": 73500.0, "weight_pct": 7.35},
+            {"ticker": "00713", "name": "元大台灣高息低波", "shares": 2640, "last_price": 58.35, "market_value_twd": 154044.0, "weight_pct": 15.4},
+        ]
+        rebal_base = {
+            **div_brief,
+            "policy": {"v2_config": {**pp.DEFAULT_V2_CONFIG, "regime_tilt": "defensive"}},
+            "portfolio": {
+                "cash_twd": 516.0,
+                "pending_high_div_cash_twd": 0.0,
+                "holdings": hs_growth_heavy,
+                "totals": {"total_nav_twd": 1_000_000.0, "cum_return_pct": 0.0, "alpha_vs_0050_pct": 0.0},
+                "benchmark_0050": {"nav_twd": 1_000_000.0, "return_pct": 0.0},
+            },
+        }
+        # 冷卻期未滿（10 < 30）-> HOLD
+        dec_cd = ppr.evaluate_rule_based_decision({**rebal_base, "trading_days_since_rebalance": 10})
+        self.assertEqual(dec_cd["action"], "HOLD")
+        self.assertIn("冷卻期", dec_cd["reason"])
+
+        # 冷卻期滿（35 >= 30）-> 同日一賣一買零現金換股，輪動至高股息防禦且保留 2330
+        dec_rb = ppr.evaluate_rule_based_decision({**rebal_base, "trading_days_since_rebalance": 35})
+        self.assertEqual(dec_rb["action"], "REBALANCE")
+        sells = [o for o in dec_rb["orders"] if o["action"] == "SELL"]
+        buys = [o for o in dec_rb["orders"] if o["action"] == "BUY"]
+        self.assertTrue(sells and buys)
+        self.assertEqual(dec_rb["orders"][0]["action"], "SELL")  # 先賣後買
+        self.assertNotIn("2330", {o["ticker"] for o in sells})  # 不砍既有 2330
+        self.assertTrue({o["ticker"] for o in buys} & {"00713", "0056"})  # 防禦期輪動至高息低波
+
+        # 通過確定性帳本守門，且換股後仍維持近 100% 滿倉（不退回現金）
+        st_in = pp.create_initial_state()
+        st_in["cash_twd"] = 516.0
+        st_in["holdings"] = {h["ticker"]: {**h, "asset_type": pp.classify_asset_type(h["ticker"]), "avg_cost": h["last_price"], "first_buy_date": "2026-11-01"} for h in hs_growth_heavy}
+        prices = {a["ticker"]: a["close_price"] for a in self._v2_assets()}
+        names = {a["ticker"]: a["name"] for a in self._v2_assets()}
+        st_out, _rows = pp.validate_and_apply_decision(st_in, dec_rb, prices, names)
+        self.assertEqual(st_out["holdings"]["2330"]["shares"], 80)
+        self.assertLess(st_out["cash_twd"], 500.0)
+
+    def test_v2_guardrails_tsmc_lookthrough_no_low_cash_and_mcap_band(self):
+        # 1) 滿倉 0.5% 現金 + 0050 占 55%（在 standard 30-65% 區間內）：不觸發 LOW_CASH_BUFFER、不誤觸 35% 紅燈
+        st_ok = {
+            "initial_capital_twd": 1_000_000.0,
+            "cash_twd": 5_000.0,
+            "totals": {"total_nav_twd": 1_000_000.0},
+            "policy": {"v2_config": dict(pp.DEFAULT_V2_CONFIG)},
+            "holdings": {
+                "0050": {"ticker": "0050", "name": "元大台灣50", "market_value_twd": 550_000.0, "weight_pct": 55.0},
+                "0052": {"ticker": "0052", "name": "富邦科技", "market_value_twd": 150_000.0, "weight_pct": 15.0},
+                "00713": {"ticker": "00713", "name": "元大台灣高息低波", "market_value_twd": 295_000.0, "weight_pct": 29.5},
+            },
+        }
+        rm_ok = pp.compute_risk_and_guardrails(st_ok, {"portfolio_nav": [], "benchmark_0050_nav": []})
+        codes_ok = {a["code"] for a in rm_ok["rebalance_alerts"]}
+        self.assertNotIn("LOW_CASH_BUFFER", codes_ok)
+        self.assertNotIn("HIGH_CONCENTRATION", codes_ok)
+        # 穿透 2330 = 55% * 0.568 + 15% * 0.632 = 31.24 + 9.48 = 40.72% -> 綠燈正常
+        self.assertAlmostEqual(rm_ok["tsmc_lookthrough_pct"], 40.72, places=2)
+        self.assertEqual(rm_ok["tsmc_warning_level"], "normal")
+        self.assertEqual(len(rm_ok["tsmc_lookthrough_breakdown"]), 2)
+
+        # 2) 穿透 2330 >= 45% -> 黃燈軟警戒
+        st_yellow = copy.deepcopy(st_ok)
+        st_yellow["holdings"]["0050"]["market_value_twd"] = 500_000.0
+        st_yellow["holdings"]["0050"]["weight_pct"] = 50.0
+        st_yellow["holdings"]["0052"]["market_value_twd"] = 300_000.0
+        st_yellow["holdings"]["0052"]["weight_pct"] = 30.0
+        st_yellow["holdings"]["00713"]["market_value_twd"] = 195_000.0
+        st_yellow["holdings"]["00713"]["weight_pct"] = 19.5
+        # 50% * 0.568 + 30% * 0.632 = 28.4 + 18.96 = 47.36% -> 黃燈
+        rm_y = pp.compute_risk_and_guardrails(st_yellow, {"portfolio_nav": [], "benchmark_0050_nav": []})
+        self.assertEqual(rm_y["tsmc_warning_level"], "yellow")
+        self.assertIn("TSMC_LOOKTHROUGH_WARN", {a["code"] for a in rm_y["rebalance_alerts"]})
+
+        # 3) 穿透 2330 >= 52% -> 橘燈建議覆核；0050 超出 standard 65% 上限才觸發 HIGH_CONCENTRATION
+        st_orange = copy.deepcopy(st_ok)
+        st_orange["holdings"]["0050"]["market_value_twd"] = 660_000.0
+        st_orange["holdings"]["0050"]["weight_pct"] = 66.0
+        st_orange["holdings"]["2330"] = {"ticker": "2330", "name": "台積電", "market_value_twd": 200_000.0, "weight_pct": 20.0}
+        st_orange["holdings"]["0052"]["market_value_twd"] = 0.0
+        st_orange["holdings"]["0052"]["weight_pct"] = 0.0
+        st_orange["holdings"]["00713"]["market_value_twd"] = 135_000.0
+        st_orange["holdings"]["00713"]["weight_pct"] = 13.5
+        # 66% * 0.568 + 20% * 1.0 = 57.49% -> 橘燈
+        rm_o = pp.compute_risk_and_guardrails(st_orange, {"portfolio_nav": [], "benchmark_0050_nav": []})
+        codes_o = {a["code"] for a in rm_o["rebalance_alerts"]}
+        self.assertEqual(rm_o["tsmc_warning_level"], "orange")
+        self.assertIn("TSMC_LOOKTHROUGH_ORANGE", codes_o)
+        self.assertIn("HIGH_CONCENTRATION", codes_o)
+        self.assertNotIn("LOW_CASH_BUFFER", codes_o)
+
+    def test_bfi82u_shadow_mode_does_not_shift_weights_and_briefing_uses_smh(self):
+        import paper_portfolio_rules as ppr
+
+        base = {
+            "as_of_date": "2027-01-05",
+            "trading_days_since_rebalance": 5,
+            "policy": {"v2_config": dict(pp.DEFAULT_V2_CONFIG)},
+            "portfolio": {
+                "cash_twd": 500.0,
+                "pending_high_div_cash_twd": 0.0,
+                "holdings": [
+                    {"ticker": "0050", "name": "元大台灣50", "shares": 5200, "last_price": 90.9, "market_value_twd": 472680.0, "weight_pct": 47.3},
+                    {"ticker": "0052", "name": "富邦科技", "shares": 4280, "last_price": 52.5, "market_value_twd": 224700.0, "weight_pct": 22.5},
+                    {"ticker": "00713", "name": "元大台灣高息低波", "shares": 5170, "last_price": 58.35, "market_value_twd": 301669.5, "weight_pct": 30.2},
+                ],
+                "totals": {"total_nav_twd": 999549.5, "cum_return_pct": -0.05, "alpha_vs_0050_pct": 0.1},
+                "benchmark_0050": {"nav_twd": 998500.0, "return_pct": -0.15},
+            },
+            "market_index": {"發行量加權股價指數": {"close_index": 38900.0, "change_pct": 0.2}},
+            "tracked_assets": self._v2_assets(),
+            "macro_highlights": [
+                {"metric_code": "INTL_VIX", "value": 16.5},
+                {"metric_code": "US_10Y_YIELD", "value": 4.3},
+            ],
+            "rebalance_alerts": [],
+        }
+
+        dec_pos = ppr.evaluate_rule_based_decision({
+            **base,
+            "institutional_flows_5d": [{"date": "2027-01-05", "foreign_billion": 180.0, "total_billion": 200.0}],
+        })
+        dec_neg = ppr.evaluate_rule_based_decision({
+            **base,
+            "institutional_flows_5d": [{"date": "2027-01-05", "foreign_billion": -180.0, "total_billion": -200.0}],
+        })
+
+        sh_pos = dec_pos["v2_diagnostics"]["bfi82u_shadow"]
+        sh_neg = dec_neg["v2_diagnostics"]["bfi82u_shadow"]
+        self.assertFalse(sh_pos["active_in_weights"])
+        self.assertFalse(sh_neg["active_in_weights"])
+        self.assertEqual(sh_pos["foreign_5d_bil"], 180.0)
+        self.assertEqual(sh_neg["foreign_5d_bil"], -180.0)
+        self.assertEqual(sh_pos["shadow_score"], 1.0)
+        self.assertEqual(sh_neg["shadow_score"], -1.0)
+        # BFI82U shadow 絕不改變實盤 Regime 分數與目標權重
+        self.assertEqual(
+            dec_pos["v2_diagnostics"]["regime"]["effective_regime_score"],
+            dec_neg["v2_diagnostics"]["regime"]["effective_regime_score"],
+        )
+        self.assertEqual(
+            dec_pos["v2_diagnostics"]["regime"]["target_weights"],
+            dec_neg["v2_diagnostics"]["regime"]["target_weights"],
+        )
+        self.assertIn("Shadow 觀察", dec_pos["briefing_md"])
+
+        # format_briefing_markdown() 備援文案改用美股半導體 ETF（SMH），不再出現已停更費半 SOX
+        md = pp.format_briefing_markdown(pp.create_initial_state())
+        self.assertIn("SMH", md)
+        self.assertNotIn("SOX", md)
+        self.assertNotIn("費半", md)
 
 
 if __name__ == "__main__":

@@ -20,14 +20,28 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import safe_float  # noqa: E402
+from data_health import business_days_between, parse_date  # noqa: E402
 from paper_portfolio import (  # noqa: E402
     DEFAULT_FEE_CONFIG,
     HIGH_DIVIDEND_TICKERS,
     MARKET_CAP_TICKERS,
+    SEMI_CORE_TICKERS,
+    apply_regime_tilt,
     calc_trade_costs,
+    classify_v2_category,
     compute_risk_and_guardrails,
+    compute_tsmc_lookthrough_detail,
     is_excluded_ticker,
+    resolve_v2_config,
     truncate_reason,
+)
+from paper_portfolio_backtest import (  # noqa: E402
+    BAND_PROFILES,
+    V2_HIGH_DIV_TICKERS,
+    V2_MARKET_CAP_TICKERS,
+    V2_SEMI_CORE_TICKERS,
+    compute_dynamic_target_weights,
+    compute_regime_signal_from_series,
 )
 
 MAX_PRE_BUY_WEIGHT_PCT = 32.0
@@ -62,7 +76,7 @@ def _extract_market_ctx(brief):
 
 
 def refresh_rule_briefing(new_state, brief, decision, news_headlines=None):
-    """於成交結算後重產盤後簡報，確保總資產、現金比重、Alpha 與風控提示與帳本 100% 一致。"""
+    """於成交結算後重產盤後簡報，確保總資產、現金比重、Alpha、穿透 2330 與風控提示與帳本 100% 一致。"""
     post_portfolio = {
         "cash_twd": new_state.get("cash_twd", 0.0),
         "pending_high_div_cash_twd": new_state.get("pending_high_div_cash_twd", 0.0),
@@ -70,9 +84,15 @@ def refresh_rule_briefing(new_state, brief, decision, news_headlines=None):
         "totals": new_state.get("totals") or {},
         "benchmark_0050": new_state.get("benchmark_0050") or {},
     }
-    post_alerts = compute_risk_and_guardrails(
+    post_rm = compute_risk_and_guardrails(
         new_state, {"portfolio_nav": [], "benchmark_0050_nav": []}
-    )["rebalance_alerts"]
+    )
+    post_alerts = post_rm["rebalance_alerts"]
+    v2_cfg = resolve_v2_config(new_state)
+    v2_diag = dict(decision.get("v2_diagnostics") or brief.get("v2_diagnostics") or {})
+    if v2_cfg.get("mode") == "v2_flexible_full":
+        v2_diag["v2_config"] = v2_cfg
+        v2_diag["tsmc_lookthrough"] = compute_tsmc_lookthrough_detail(new_state)
     return _build_briefing_markdown(
         as_of=new_state.get("last_decision_date") or brief["as_of_date"],
         portfolio=post_portfolio,
@@ -82,14 +102,37 @@ def refresh_rule_briefing(new_state, brief, decision, news_headlines=None):
         market_ctx=_extract_market_ctx(brief),
         news_headlines=news_headlines,
         alerts=post_alerts,
+        v2_diag=v2_diag if v2_cfg.get("mode") == "v2_flexible_full" else None,
     )
 
-SEMI_CORE_TICKERS = ("2330", "0052", "00891")
 CATEGORY_TARGETS = (
     ("market_cap", "市值型核心", MARKET_CAP_TICKERS, 40.0),
     ("semi_core", "半導體核心", SEMI_CORE_TICKERS, 20.0),
     ("high_div", "高股息現金流", HIGH_DIVIDEND_TICKERS, 20.0),
 )
+
+V2_CATEGORY_LABELS = {
+    "market_cap": "市值型核心",
+    "semi_core": "半導體核心",
+    "high_div": "高股息防禦",
+}
+
+
+def _calc_odd_lot_shares(ticker, budget, avail_cash, price, fee_cfg=None):
+    """計算在 budget 與 avail_cash 內可買進的最大整數零股數（>= 1 股，支援盤中零股滿倉）。"""
+    px = safe_float(price, 0.0)
+    cap = min(float(budget or 0.0), float(avail_cash or 0.0))
+    if not px or px <= 0 or cap < px + 1.0:
+        return 0
+    cfg = fee_cfg or DEFAULT_FEE_CONFIG
+    est = int(cap // px)
+    while est > 0:
+        gross = round(est * px, 2)
+        fee, _ = calc_trade_costs("BUY", ticker, gross, cfg)
+        if gross + fee <= cap + 1e-6:
+            return est
+        est -= 1
+    return 0
 
 
 def _days_between(d1, d2):
@@ -183,7 +226,9 @@ def _is_buy_eligible(ticker, asset):
     return not blocked
 
 
-def _build_briefing_markdown(as_of, portfolio, orders, top_action, top_reason, market_ctx, news_headlines, alerts):
+def _build_briefing_markdown(
+    as_of, portfolio, orders, top_action, top_reason, market_ctx, news_headlines, alerts, v2_diag=None
+):
     tot = portfolio.get("totals") or {}
     bench = portfolio.get("benchmark_0050") or {}
     nav = safe_float(tot.get("total_nav_twd"), 0.0) or 0.0
@@ -237,6 +282,23 @@ def _build_briefing_markdown(as_of, portfolio, orders, top_action, top_reason, m
         macro_parts.append(f"VIX {market_ctx['vix']:.2f}")
     lines.append(f"- **大盤、籌碼與總經環境摘要**：{'｜'.join(macro_parts) if macro_parts else '官方數據正常更新中'}")
 
+    if v2_diag:
+        reg = v2_diag.get("regime") or {}
+        tw = reg.get("target_weights") or {}
+        tsmc = v2_diag.get("tsmc_lookthrough") or {}
+        shadow = v2_diag.get("bfi82u_shadow") or {}
+        v2_cfg = v2_diag.get("v2_config") or {}
+        tgt_txt = (
+            f"市值 {tw.get('market_cap', 47.5):.1f}% / 半導體 {tw.get('semi_core', 22.5):.1f}% / 高股息 {tw.get('high_div', 30.0):.1f}%"
+            if tw else "均衡中樞"
+        )
+        f5_txt = f"{shadow['foreign_5d_bil']:+.1f}億" if shadow.get("foreign_5d_bil") is not None else "無資料"
+        lines.append(
+            f"- **v2 彈性滿倉 Regime 與穿透診斷**：Regime `{reg.get('label', '中性均衡')}`（分數 {reg.get('effective_regime_score', 0.0):+.2f}，目標 {tgt_txt}）"
+            f"｜穿透式 2330 曝險 **{tsmc.get('tsmc_lookthrough_pct', 0.0):.1f}%**（{tsmc.get('warning_label', '正常')}）"
+            f"｜BFI82U 外資5日 {f5_txt}（Shadow 觀察，未參與權重偏移）"
+        )
+
     top_news = [str(n.get("title") or "").strip() for n in (news_headlines or []) if n.get("title")][:3]
     if top_news:
         lines.append("- **今日關注財經頭條**：")
@@ -247,18 +309,467 @@ def _build_briefing_markdown(as_of, portfolio, orders, top_action, top_reason, m
     if alerts:
         for a in alerts[:3]:
             lines.append(f"  - {a.get('message')}")
+    elif v2_diag:
+        lines.append("  - v2 彈性滿倉護欄正常：三大類權重與穿透式 2330 曝險皆處安全區間。")
     else:
         lines.append("  - 目前單一持股均低於 35% 警戒上限，風控狀態良好。")
-    lines.append(f"  - 待再投入高股息現金：NT$ {pending_div:,.0f}（達 NT$ 10,000 將自動優先再投入市值型 ETF）。")
+    if v2_diag:
+        div_thr = int((v2_diag.get("v2_config") or {}).get("dividend_reinvest_threshold_twd", 3000))
+        lines.append(f"  - 股息／現金零股再投入門檻：NT$ {div_thr:,}（目前可用現金 NT$ {cash:,.0f}，達門檻即免冷卻期補滿欠配分類）。")
+    else:
+        lines.append(f"  - 待再投入高股息現金：NT$ {pending_div:,.0f}（達 NT$ 10,000 將自動優先再投入市值型 ETF）。")
     lines.append("  - 嚴守排除清單：不買進 `00406A`、`00400A`、`00631L` 與任何主動型／Covered Call／槓反 ETF。")
     return "\n".join(lines)
+
+
+def _resolve_v2_regime_inputs(brief, market_ctx):
+    """從 brief 提取 v2 Regime 所需序列；單元測試未帶 regime_inputs 時自動退回 macro_highlights 與法人快照。"""
+    ri = dict(brief.get("regime_inputs") or {})
+    if ri.get("vix") is None and market_ctx.get("vix") is not None:
+        ri["vix"] = market_ctx["vix"]
+    if not ri.get("dgs10_series") and market_ctx.get("us10y") is not None:
+        ri["dgs10_series"] = [market_ctx["us10y"]]
+    if not ri.get("foreign_flows_5d") and brief.get("institutional_flows_5d"):
+        ri["foreign_flows_5d"] = brief["institutional_flows_5d"]
+    return ri
+
+
+def _resolve_trading_days_since_rebalance(brief, as_of):
+    """計算距離上次主動換倉（SELL/REBALANCE）之交易日數。"""
+    explicit = brief.get("trading_days_since_rebalance")
+    if explicit is not None and not isinstance(explicit, bool):
+        try:
+            return max(0, int(explicit))
+        except (TypeError, ValueError):
+            pass
+    ref_date = brief.get("last_rebalance_date") or brief.get("last_trade_date")
+    if not ref_date:
+        return 999
+    taiex_dates = (brief.get("regime_inputs") or {}).get("taiex_dates") or []
+    if taiex_dates:
+        cnt = sum(1 for d in taiex_dates if str(ref_date)[:10] < str(d)[:10] <= str(as_of)[:10])
+        if cnt > 0 or str(as_of)[:10] <= str(ref_date)[:10]:
+            return cnt
+    d1, d2 = parse_date(str(ref_date)[:10]), parse_date(str(as_of)[:10])
+    if d1 and d2:
+        return max(0, business_days_between(d1, d2))
+    return _days_between(ref_date, as_of)
+
+
+def _select_v2_buy_plan_for_category(cat, budget, cat_target_twd, holdings, assets_by_code, v2_cfg, added_by_ticker):
+    """
+    依 v2 分類規則將某分類買進預算拆分為 [(ticker, asset, alloc_budget)]：
+    - market_cap: 優先 0050，次選 006208
+    - semi_core: 遵守 keep_legacy_2330，新增買進優先導向 0052（次選 00891）
+    - high_div: 依 high_div_mix（預設 00713 70% / 0056 30%）依標的次缺口分配
+    """
+    if budget <= 0:
+        return []
+    if cat == "market_cap":
+        for code in V2_MARKET_CAP_TICKERS:
+            a = assets_by_code.get(code)
+            if _is_buy_eligible(code, a):
+                return [(code, a, budget)]
+        return []
+    if cat == "semi_core":
+        order = list(V2_SEMI_CORE_TICKERS) + (["00891"] if v2_cfg.get("keep_legacy_2330", True) else ["00891", "2330"])
+        for code in order:
+            a = assets_by_code.get(code)
+            if _is_buy_eligible(code, a):
+                return [(code, a, budget)]
+        return []
+    if cat == "high_div":
+        raw_mix = v2_cfg.get("high_div_mix") or {"00713": 0.70, "0056": 0.30}
+        eligible_mix = []
+        for code, w in raw_mix.items():
+            a = assets_by_code.get(code)
+            if w > 0 and _is_buy_eligible(code, a):
+                eligible_mix.append((code, float(w), a))
+        if not eligible_mix:
+            for code in V2_HIGH_DIV_TICKERS:
+                a = assets_by_code.get(code)
+                if _is_buy_eligible(code, a):
+                    eligible_mix.append((code, 1.0, a))
+                    break
+        if not eligible_mix:
+            return []
+        w_sum = sum(w for _c, w, _a in eligible_mix)
+        scored = []
+        for code, w, a in eligible_mix:
+            nw = w / w_sum
+            cur_mv = (safe_float((holdings.get(code) or {}).get("market_value_twd"), 0.0) or 0.0) + float(added_by_ticker.get(code, 0.0))
+            sub_gap = cat_target_twd * nw - cur_mv
+            scored.append((sub_gap, nw, code, a))
+        pos = [item for item in scored if item[0] > 1.0]
+        if not pos:
+            # 所有成分皆已達或高於 sub_target 時，按原 mix 比例分配（或小額歸最大 mix）
+            if budget < 10_000.0 or len(scored) == 1:
+                scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                return [(scored[0][2], scored[0][3], budget)]
+            return [(c, a, budget * nw) for _g, nw, c, a in sorted(scored, key=lambda x: x[1], reverse=True)]
+        if budget < 10_000.0 or len(pos) == 1:
+            pos.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            return [(pos[0][2], pos[0][3], budget)]
+        gap_sum = sum(item[0] for item in pos)
+        pos.sort(key=lambda x: x[0], reverse=True)
+        return [(c, a, budget * (g / gap_sum)) for g, _nw, c, a in pos]
+    return []
+
+
+def _evaluate_v2_flexible_full_decision(brief, v2_cfg, news_headlines=None):
+    """
+    執行 v2 彈性滿倉輪動決策引擎（複用 paper_portfolio_backtest 之 Regime、彈性區間與穿透表）：
+    1. 保留既有 2330 並無稅費以可用現金／股息（>= dividend_reinvest_threshold_twd）免冷卻零股補滿欠配分類；
+    2. 滿倉後達冷卻期 + 偏離 >= min_drift_pct + 換股金額 >= min_trade_amount_twd → 同日一賣一買零現金換股；
+    3. 防禦期輪動至高息低波（不退回現金）；BFI82U 外資訊號採 shadow mode（active_in_weights=False）。
+    """
+    as_of = brief["as_of_date"]
+    portfolio = brief.get("portfolio") or {}
+    fee_cfg = (portfolio.get("fee_config") or DEFAULT_FEE_CONFIG) if isinstance(portfolio.get("fee_config"), dict) else DEFAULT_FEE_CONFIG
+    tot = portfolio.get("totals") or {}
+    cash = safe_float(portfolio.get("cash_twd"), 0.0) or 0.0
+    holdings_list = portfolio.get("holdings") or []
+    holdings = {h["ticker"]: h for h in holdings_list if h.get("ticker")}
+    assets_by_code = {a["ticker"]: a for a in (brief.get("tracked_assets") or []) if a.get("ticker")}
+    mv_total = sum(safe_float(h.get("market_value_twd"), 0.0) or 0.0 for h in holdings_list)
+    nav = safe_float(tot.get("total_nav_twd"), 0.0) or (cash + mv_total)
+    market_ctx = _extract_market_ctx(brief)
+
+    # 1. 複用單一來源計算 Regime 與動態目標權重（BFI82U 嚴格採 shadow mode，不參與權重偏移）
+    bands = BAND_PROFILES[v2_cfg["band_profile"]]
+    ri = _resolve_v2_regime_inputs(brief, market_ctx)
+    etf_c = ri.get("etf_closes") or {}
+    sig = compute_regime_signal_from_series(
+        taiex_closes=ri.get("taiex_closes"),
+        vix_val=ri.get("vix"),
+        dgs10_vals=ri.get("dgs10_series"),
+        mcap_closes=etf_c.get("0050"),
+        semi_closes=etf_c.get("0052"),
+        hdiv_closes=etf_c.get("00713"),
+        foreign_flows_5d=ri.get("foreign_flows_5d"),
+        include_foreign_flow=False,
+    )
+    eff_r, eff_s, regime_label = apply_regime_tilt(
+        sig["regime_score"], sig["semi_tilt"], v2_cfg["regime_tilt"]
+    )
+    cat_targets = compute_dynamic_target_weights(eff_r, eff_s, bands)
+
+    # 2. 計算三大互斥分類現行市值與偏離
+    cat_mv = {"market_cap": 0.0, "semi_core": 0.0, "high_div": 0.0}
+    for code, h in holdings.items():
+        mv = safe_float(h.get("market_value_twd"), 0.0) or 0.0
+        if mv <= 0 and safe_float(h.get("weight_pct"), 0.0):
+            mv = nav * (safe_float(h.get("weight_pct"), 0.0) / 100.0)
+        cat = classify_v2_category(code)
+        if cat:
+            cat_mv[cat] += mv
+
+    cat_cur_w = {c: (cat_mv[c] / nav * 100.0 if nav > 0 else 0.0) for c in ("market_cap", "semi_core", "high_div")}
+    cat_target_twd = {c: nav * (cat_targets[c] / 100.0) for c in ("market_cap", "semi_core", "high_div")}
+    cat_drift_pct = {c: cat_targets[c] - cat_cur_w[c] for c in ("market_cap", "semi_core", "high_div")}
+    max_drift = max(abs(v) for v in cat_drift_pct.values()) if cat_drift_pct else 0.0
+
+    sell_need_twd = sum(max(0.0, cat_mv[c] - cat_target_twd[c]) for c in cat_mv)
+    buy_need_twd = sum(max(0.0, cat_target_twd[c] - cat_mv[c]) for c in cat_mv)
+    planned_swap_twd = min(sell_need_twd, buy_need_twd)
+
+    td_since_rebal = _resolve_trading_days_since_rebalance(brief, as_of)
+    cooldown_days = int(v2_cfg["cooldown_trading_days"])
+    min_trade_twd = float(v2_cfg["min_trade_amount_twd"])
+    min_drift_pct = float(v2_cfg["min_drift_pct"])
+    div_threshold_twd = float(v2_cfg["dividend_reinvest_threshold_twd"])
+    keep_2330 = bool(v2_cfg.get("keep_legacy_2330", True))
+
+    orders = []
+    sim_cash = cash
+    added_by_ticker = {}
+    added_by_cat = {"market_cap": 0.0, "semi_core": 0.0, "high_div": 0.0}
+
+    def _deploy_cash_to_underweight(avail_cash_limit, reason_prefix, allow_sweep=True):
+        nonlocal sim_cash
+        deploy_budget = min(sim_cash, avail_cash_limit)
+        if deploy_budget < 1.0:
+            return
+        gaps = []
+        for cat in ("market_cap", "semi_core", "high_div"):
+            g_twd = max(0.0, cat_target_twd[cat] - (cat_mv[cat] + added_by_cat[cat]))
+            if g_twd > 1.0:
+                gaps.append((g_twd, cat))
+        if not gaps:
+            # 現金雖達門檻但無正缺口（極端四捨五入），挑目標權重最大分類
+            top_c = max(cat_targets, key=lambda k: cat_targets[k])
+            gaps = [(deploy_budget, top_c)]
+        gaps.sort(reverse=True)
+
+        # 小額現金／股息直接投入最大缺口單一分類，避免拆分過碎
+        if deploy_budget < 20_000.0 or len(gaps) == 1:
+            alloc_cats = [(gaps[0][1], deploy_budget)]
+        else:
+            total_g = sum(g for g, _c in gaps)
+            alloc_cats = [(c, deploy_budget * (g / total_g)) for g, c in gaps]
+
+        buy_by_ticker = {}
+        for cat, cat_budget in alloc_cats:
+            if cat_budget < 100.0:
+                continue
+            plan = _select_v2_buy_plan_for_category(
+                cat, cat_budget, cat_target_twd[cat], holdings, assets_by_code, v2_cfg, added_by_ticker
+            )
+            for code, asset, alloc_b in plan:
+                px = safe_float(asset.get("close_price"), 0.0)
+                shares = _calc_odd_lot_shares(code, alloc_b, sim_cash, px, fee_cfg)
+                if shares >= 1:
+                    gross = round(shares * px, 2)
+                    fee, _ = calc_trade_costs("BUY", code, gross, fee_cfg)
+                    sim_cash = round(max(0.0, sim_cash - gross - fee), 2)
+                    added_by_ticker[code] = added_by_ticker.get(code, 0.0) + gross
+                    added_by_cat[cat] += gross
+                    if code in buy_by_ticker:
+                        buy_by_ticker[code]["shares"] += shares
+                    else:
+                        buy_by_ticker[code] = {
+                            "action": "BUY",
+                            "ticker": code,
+                            "name": asset.get("name", code),
+                            "shares": shares,
+                            "price": round(px, 4),
+                            "cat": cat,
+                        }
+
+        # 尾數清掃：若有剩餘現金仍可買進 >= 1 股最欠配分類標的，掃滿至 ~100%
+        if allow_sweep and sim_cash >= 50.0:
+            for _ in range(3):
+                rem_gaps = sorted(
+                    [(cat_target_twd[c] - (cat_mv[c] + added_by_cat[c]), c) for c in ("market_cap", "semi_core", "high_div")],
+                    reverse=True,
+                )
+                swept = False
+                for _rg, cat in rem_gaps:
+                    plan = _select_v2_buy_plan_for_category(
+                        cat, sim_cash, cat_target_twd[cat], holdings, assets_by_code, v2_cfg, added_by_ticker
+                    )
+                    if not plan:
+                        continue
+                    code, asset, _ab = plan[0]
+                    px = safe_float(asset.get("close_price"), 0.0)
+                    shares = _calc_odd_lot_shares(code, sim_cash, sim_cash, px, fee_cfg)
+                    if shares >= 1:
+                        gross = round(shares * px, 2)
+                        fee, _ = calc_trade_costs("BUY", code, gross, fee_cfg)
+                        sim_cash = round(max(0.0, sim_cash - gross - fee), 2)
+                        added_by_ticker[code] = added_by_ticker.get(code, 0.0) + gross
+                        added_by_cat[cat] += gross
+                        if code in buy_by_ticker:
+                            buy_by_ticker[code]["shares"] += shares
+                        else:
+                            buy_by_ticker[code] = {
+                                "action": "BUY",
+                                "ticker": code,
+                                "name": asset.get("name", code),
+                                "shares": shares,
+                                "price": round(px, 4),
+                                "cat": cat,
+                            }
+                        swept = True
+                        break
+                if not swept:
+                    break
+
+        for code, od in buy_by_ticker.items():
+            cat = od.pop("cat")
+            cat_lbl = V2_CATEGORY_LABELS.get(cat, cat)
+            od["reason"] = truncate_reason(
+                f"{reason_prefix}補強{cat_lbl}(目標{cat_targets[cat]:.1f}%/現{cat_cur_w[cat]:.1f}%｜{regime_label})，零股買{code}@{_fmt_price(od['price'])}。"
+            )
+            orders.append(od)
+
+    # ------------------------------------------------------------------
+    # 分支 1：無稅費現金過渡／首日建倉（空手或可用現金 >= min_trade_amount_twd）
+    # 先用既有現金補滿欠配分類至 100% 滿倉，絕不賣出既有 2330 白付 0.3% 個股證交稅
+    # ------------------------------------------------------------------
+    if (not holdings or cash >= min_trade_twd) and cash >= div_threshold_twd:
+        prefix = "v2首日滿倉建倉，" if not holdings else f"v2無稅費滿倉過渡(保留2330、現金NT${cash:,.0f})，"
+        _deploy_cash_to_underweight(sim_cash, prefix, allow_sweep=True)
+
+    # ------------------------------------------------------------------
+    # 分支 2：同日一賣一買零現金換股（REBALANCE）
+    # 需同時滿足：冷卻期滿 + 偏離 >= min_drift_pct + 換股金額 >= min_trade_amount_twd
+    # ------------------------------------------------------------------
+    elif (
+        holdings
+        and td_since_rebal >= cooldown_days
+        and max_drift >= min_drift_pct
+        and planned_swap_twd >= min_trade_twd
+    ):
+        min_leg = 5_000.0
+        over_cats = [c for c in ("market_cap", "semi_core", "high_div") if (cat_mv[c] - cat_target_twd[c]) >= min_leg]
+        under_cats = [c for c in ("market_cap", "semi_core", "high_div") if (cat_target_twd[c] - cat_mv[c]) >= min_leg]
+
+        # 預先計算可賣清單（嚴守 keep_legacy_2330：優先調整 ETF，不輕易砍既有 2330）
+        planned_sells = []
+        total_sell_gross = 0.0
+        semi_band_max_twd = nav * (float(bands["semi_core"][2]) / 100.0)
+        for cat in over_cats:
+            rem_sell = cat_mv[cat] - cat_target_twd[cat]
+            cat_codes = [code for code in holdings if classify_v2_category(code) == cat]
+            # ETF 優先賣出，個股 2330 排最後；同類依超配程度高到低
+            def _sell_sort_key(c):
+                is_legacy_stock = 1 if (c == "2330" and keep_2330) else 0
+                mv_c = safe_float((holdings.get(c) or {}).get("market_value_twd"), 0.0) or 0.0
+                if cat == "high_div":
+                    mix = v2_cfg.get("high_div_mix") or {"00713": 0.70, "0056": 0.30}
+                    t_mv = cat_target_twd[cat] * float(mix.get(c, 0.0))
+                    return (is_legacy_stock, -(mv_c - t_mv))
+                return (is_legacy_stock, -mv_c)
+
+            cat_codes.sort(key=_sell_sort_key)
+            for code in cat_codes:
+                if rem_sell < min_leg:
+                    break
+                if code == "2330" and keep_2330:
+                    # 除非 2330 單檔已突破 semi_core 區間上限，否則絕不為常態換股賣出 2330
+                    mv_2330 = safe_float((holdings.get("2330") or {}).get("market_value_twd"), 0.0) or 0.0
+                    if mv_2330 <= semi_band_max_twd:
+                        continue
+                    rem_sell = min(rem_sell, mv_2330 - semi_band_max_twd)
+                h = holdings[code]
+                held = int(h.get("shares") or 0)
+                asset = assets_by_code.get(code) or {}
+                px = safe_float(asset.get("close_price")) or safe_float(h.get("last_price"), 0.0)
+                if held <= 0 or not px or px <= 0:
+                    continue
+                qty = min(held, int(rem_sell // px))
+                if qty >= 1:
+                    gross = round(qty * px, 2)
+                    fee, tax = calc_trade_costs("SELL", code, gross, fee_cfg)
+                    net_in = round(gross - fee - tax, 2)
+                    cat_lbl = V2_CATEGORY_LABELS.get(cat, cat)
+                    planned_sells.append({
+                        "action": "SELL",
+                        "ticker": code,
+                        "name": h.get("name") or asset.get("name") or code,
+                        "shares": qty,
+                        "price": round(px, 4),
+                        "gross": gross,
+                        "net_in": net_in,
+                        "reason": truncate_reason(
+                            f"v2零現金換股賣超配{cat_lbl}(現{cat_cur_w[cat]:.1f}%->目標{cat_targets[cat]:.1f}%｜{regime_label})。"
+                        ),
+                    })
+                    rem_sell -= gross
+                    total_sell_gross += gross
+
+        # 確認有足夠可買標的與換股規模後，才執行同日一賣一買
+        has_buyable_under = any(
+            _select_v2_buy_plan_for_category(c, 10_000.0, cat_target_twd[c], holdings, assets_by_code, v2_cfg, added_by_ticker)
+            for c in under_cats
+        )
+        if planned_sells and has_buyable_under and total_sell_gross >= min_trade_twd * 0.85:
+            for ps in planned_sells:
+                sim_cash = round(sim_cash + ps["net_in"], 2)
+                orders.append({
+                    "action": "SELL",
+                    "ticker": ps["ticker"],
+                    "name": ps["name"],
+                    "shares": ps["shares"],
+                    "price": ps["price"],
+                    "reason": ps["reason"],
+                })
+            # 同日立即將賣出所得＋既有現金全數買入欠配分類（防禦期自動輪動至高息低波，不退回現金）
+            _deploy_cash_to_underweight(sim_cash, "v2同日零現金換股，", allow_sweep=True)
+        elif cash >= div_threshold_twd:
+            _deploy_cash_to_underweight(sim_cash, f"v2股息/現金達NT${div_threshold_twd:,.0f}，", allow_sweep=True)
+
+    # ------------------------------------------------------------------
+    # 分支 3：低門檻股息／現金零股投入（免等 30 日冷卻期）
+    # ------------------------------------------------------------------
+    elif cash >= div_threshold_twd:
+        _deploy_cash_to_underweight(sim_cash, f"v2股息/現金達NT${div_threshold_twd:,.0f}免冷卻零股投入，", allow_sweep=True)
+
+    # ------------------------------------------------------------------
+    # 分支 4：HOLD 續抱觀望
+    # ------------------------------------------------------------------
+    if not orders:
+        top_action = "HOLD"
+        parts = []
+        if market_ctx.get("taiex_close") is not None:
+            chg_s = f"({market_ctx['taiex_chg']:+.2f}%)" if market_ctx.get("taiex_chg") is not None else ""
+            parts.append(f"加權{market_ctx['taiex_close']:,.0f}{chg_s}")
+        parts.append(f"v2 Regime {regime_label}({eff_r:+.2f})")
+        if td_since_rebal < cooldown_days:
+            why = f"距上次主動換倉{td_since_rebal}/{cooldown_days}交易日冷卻期內且最大偏離{max_drift:.1f}%，滿倉續抱"
+        elif max_drift < min_drift_pct:
+            why = f"最大分類偏離{max_drift:.1f}%未達{min_drift_pct:.1f}%換股門檻，滿倉續抱"
+        else:
+            why = f"預估換股金額NT${planned_swap_twd:,.0f}低於NT${min_trade_twd:,.0f}門檻，滿倉續抱"
+        top_reason = truncate_reason("、".join(parts) + "；" + why + "。")
+    else:
+        acts = {o["action"] for o in orders}
+        top_action = next(iter(acts)) if len(acts) == 1 else "REBALANCE"
+        top_reason = truncate_reason("；".join(o["reason"] for o in orders)) if len(orders) == 1 else truncate_reason(
+            f"v2執行{len(orders)}筆紀律調整：" + "、".join(f"{o['action']} {o['ticker']} {o['shares']}股" for o in orders)
+        )
+
+    pseudo_state = {
+        "holdings": holdings,
+        "cash_twd": cash,
+        "totals": {"total_nav_twd": nav},
+        "policy": {"v2_config": v2_cfg},
+    }
+    tsmc_detail = compute_tsmc_lookthrough_detail(pseudo_state)
+    v2_diag = {
+        "v2_config": v2_cfg,
+        "regime": {
+            "regime_tilt": v2_cfg["regime_tilt"],
+            "auto_regime_score": sig["regime_score"],
+            "effective_regime_score": eff_r,
+            "semi_tilt": eff_s,
+            "label": regime_label,
+            "target_weights": {k: round(float(v), 2) for k, v in cat_targets.items()},
+            "components": sig["components"],
+            "signals_used": sig["signals_used"],
+        },
+        "tsmc_lookthrough": tsmc_detail,
+        "bfi82u_shadow": sig["bfi82u_shadow"],
+        "max_drift_pct": round(max_drift, 2),
+        "trading_days_since_rebalance": td_since_rebal,
+    }
+
+    briefing_md = _build_briefing_markdown(
+        as_of=as_of,
+        portfolio=portfolio,
+        orders=orders,
+        top_action=top_action,
+        top_reason=top_reason,
+        market_ctx=market_ctx,
+        news_headlines=news_headlines,
+        alerts=brief.get("rebalance_alerts") or [],
+        v2_diag=v2_diag,
+    )
+    return {
+        "trade_date": as_of,
+        "action": top_action,
+        "orders": orders,
+        "reason": top_reason,
+        "briefing_md": briefing_md,
+        "v2_diagnostics": v2_diag,
+    }
 
 
 def evaluate_rule_based_decision(brief, news_headlines=None):
     """
     依長天期量化紀律產生單日模擬決策 dict（完全免 API Key、確定性可重現）。
+    支援 v2_flexible_full（預設）與 v1_legacy（向後相容）雙模式。
     回傳欄位：trade_date, action, orders (含每筆專屬 reason), reason, briefing_md。
     """
+    v2_cfg = resolve_v2_config(brief.get("v2_config") or brief.get("policy"))
+    if v2_cfg.get("mode") == "v2_flexible_full":
+        return _evaluate_v2_flexible_full_decision(brief, v2_cfg, news_headlines=news_headlines)
+    return _evaluate_v1_legacy_decision(brief, news_headlines=news_headlines)
+
+
+def _evaluate_v1_legacy_decision(brief, news_headlines=None):
+    """舊版 v1_legacy 量化紀律引擎（40/20/20 + 20% 現金底線），保留完整向後相容路徑。"""
     as_of = brief["as_of_date"]
     portfolio = brief.get("portfolio") or {}
     fee_cfg = (portfolio.get("fee_config") or DEFAULT_FEE_CONFIG) if isinstance(portfolio.get("fee_config"), dict) else DEFAULT_FEE_CONFIG
