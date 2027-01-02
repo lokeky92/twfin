@@ -16,7 +16,7 @@ function updateQuickJumpBar(mode) {
     bar.innerHTML = label('本頁快速導覽') +
       pill('10 秒結論', 'tenSecPulseGrid') +
       pill('資金流向全景', 'sankeyWrapperBox') +
-      pill('19 產業熱度', 'industryHeatmapGrid');
+      pill('14 產業熱度', 'industryHeatmapGrid');
   } else {
     // Research, Pro Data, ETF Center, and Paper Portfolio each use their own dedicated Sub-Tab bar
     bar.style.display = 'none';

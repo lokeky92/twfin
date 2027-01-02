@@ -1261,6 +1261,7 @@ console.log(JSON.stringify(out));
         self.assertNotIn("20 日相對強弱", t)
         self.assertNotIn("+0.5%", t)
         self.assertIn("觀察中", t)                                  # 仍然不評分
+        self.assertIn("異質混合・不單獨評分", t)
 
 
 class TestEtfForwardRender(unittest.TestCase):
@@ -1870,6 +1871,103 @@ console.log(JSON.stringify({ html: grid.innerHTML }));
         self.assertNotIn("41分 紅燈", html)
         self.assertNotIn("美債10Y 4.97%", html)
         self.assertNotIn("外銷訂單 1,238億美元", html)
+
+
+class TestHeatmapSectorDeduplication(unittest.TestCase):
+    """驗證熱度地圖卡片與後端 14 大產業嚴格一對一對齊，特別是 IND_BIO_RETAIL 僅對應 1 張混合觀察卡。"""
+
+    def _backend_industry_ids(self):
+        import sys
+        backend_dir = os.path.join(ROOT, "backend")
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from live_pulse import SHORT_NAMES
+        return set(SHORT_NAMES.keys())
+
+    def test_source_maps_each_backend_industry_id_once(self):
+        src_path = os.path.join(JS_DIR, "06-heatmap-timeline.js")
+        with open(src_path, encoding="utf-8") as f:
+            src = f.read()
+        ids = re.findall(r'id:\s*"(IND_[A-Z0-9_]+)"', src)
+        expected = self._backend_industry_ids()
+        self.assertEqual(len(expected), 14)
+        self.assertEqual(len(ids), 14, f"熱度圖卡片定義數量應為 14，實為 {len(ids)}: {ids}")
+        self.assertEqual(len(set(ids)), 14, f"熱度圖卡片存在重複的後端產業 ID: {ids}")
+        self.assertEqual(set(ids), expected)
+        self.assertEqual(src.count("IND_BIO_RETAIL"), 1, "IND_BIO_RETAIL 在 06-heatmap-timeline.js 中僅應出現 1 次")
+
+    def test_frontend_copy_aligned_with_14_sectors(self):
+        checks = {
+            os.path.join(ROOT, "frontend", "index.html"): ("14 大產業板塊熱度地圖", ("19 大產業板塊熱度地圖",)),
+            os.path.join(JS_DIR, "03-navigation.js"): ("14 產業熱度", ("19 產業熱度",)),
+            os.path.join(JS_DIR, "26-command-palette.js"): ("14 產業熱度地圖", ("19 產業熱度地圖",)),
+            os.path.join(JS_DIR, "06-heatmap-timeline.js"): ("上方 14 大產業熱度地圖", ("上方 17 宮格熱度地圖",)),
+        }
+        for path, (must_have, forbidden) in checks.items():
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn(must_have, text, f"{path} 應包含 {must_have}")
+            for bad in forbidden:
+                self.assertNotIn(bad, text, f"{path} 不應殘留舊文案 {bad}")
+
+    @unittest.skipUnless(shutil.which("node"), "node 未安裝，略過熱度圖卡片去重渲染測試")
+    def test_rendered_heatmap_has_14_unique_tiles_and_single_bio_retail_card(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const dir = process.argv[1];
+const stubs = {};
+function el(id) {
+  return stubs[id] || (stubs[id] = { id, innerHTML: '', textContent: '', style: {}, parentNode: { insertBefore(n) { stubs[n.id] = n; } } });
+}
+const ctx = { console, window: {}, document: { getElementById: el, createElement: () => ({ style: {} }), querySelectorAll: () => [] } };
+vm.createContext(ctx);
+for (const f of ['01-core.js', '06-heatmap-timeline.js']) {
+  vm.runInContext(fs.readFileSync(path.join(dir, f), 'utf8'), ctx, { filename: f });
+}
+ctx.__inds = [
+  {
+    industry_id: 'IND_BIO_RETAIL',
+    industry_name: '生技醫療、電信、觀光餐飲與零售服務',
+    total_weighted_score: null,
+    rotation_state: 'INSUFFICIENT_DATA',
+    score_source: 'excluded_unratable',
+    as_of_date: '2026-12-31',
+    representative_companies: [
+      { ticker: '2412', name: '中華電', role: '電信防禦龍頭' },
+      { ticker: '6446', name: '藥華藥', role: '新藥外銷' },
+      { ticker: '2727', name: '王品', role: '連鎖餐飲' },
+    ],
+    live_agg: {},
+    live_metrics: { yoy: 12.4, rs_pct: -2.15, rs_days: 20 },
+  },
+];
+vm.runInContext("STATE = { industries: __inds, live_top_companies: [{ data_ym: '11511' }] }; renderIndustryHeatmap();", ctx);
+const sectors = ctx.window.__HEATMAP_SECTORS__;
+const html = el('industryHeatmapGrid').innerHTML;
+const tiles = html.split('class="heat-tile').slice(1);
+console.log(JSON.stringify({
+  ids: sectors.map(s => s.id),
+  tileCount: tiles.length,
+  bioTiles: tiles.filter(t => t.includes('生技醫療') || t.includes('觀光') || t.includes('電信零售') || t.includes('零售與電信服務')),
+}));
+"""
+        r = subprocess.run(["node", "-e", script, JS_DIR], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        expected = self._backend_industry_ids()
+        self.assertEqual(len(out["ids"]), 14)
+        self.assertEqual(len(set(out["ids"])), 14)
+        self.assertEqual(set(out["ids"]), expected)
+        self.assertEqual(out["ids"].count("IND_BIO_RETAIL"), 1)
+        self.assertEqual(out["tileCount"], 14)
+        self.assertEqual(len(out["bioTiles"]), 1, "IND_BIO_RETAIL 只能渲染為 1 張誠實的混合觀察卡")
+        bio_tile = out["bioTiles"][0]
+        self.assertIn("生技醫療／觀光餐飲／電信零售", bio_tile)
+        self.assertIn("異質混合・不單獨評分", bio_tile)
+        self.assertIn("觀察中", bio_tile)
+        self.assertIn("2412 中華電、6446 藥華藥、2727 王品", bio_tile)
+        self.assertIn("+12.4%", bio_tile)
+        self.assertIn("-2.15%", bio_tile)
 
 
 if __name__ == "__main__":

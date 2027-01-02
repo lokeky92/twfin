@@ -1,59 +1,37 @@
 /* =========================================================================
-   4. 渲染 17宮格五色產業資金熱度地圖 (17-Sector Interactive Heatmap)
+   4. 渲染 14 大產業五色資金熱度地圖 (14-Sector Interactive Heatmap)
    ========================================================================= */
-function getExpanded17Sectors(overrideMap = {}) {
-  // 由 SQLite 14大產業展開為指令第三節要求之完整 17 大產業方塊（共用真實資料庫評分與 MOPS 匯總）
+const INDUSTRY_HEATMAP_SPECS = [
+  { id: "IND_SEMI_FOUNDRY", title: "半導體(晶圓代工/封裝)", icon: "🔬" },
+  { id: "IND_AI_SERVER", title: "AI伺服器、機櫃與高速連接", icon: "🖥️" },
+  { id: "IND_THERMAL", title: "水冷散熱與機構件", icon: "❄️" },
+  { id: "IND_SEMI_EQUIP", title: "半導體設備與測試", icon: "⚙️" },
+  { id: "IND_FIN_HOLDING", title: "金融(金控/銀行/保險)", icon: "🏦" },
+  { id: "IND_CPO_NET", title: "CPO光通訊與高階網通", icon: "🌐" },
+  { id: "IND_POWER_GREEN", title: "電力設備、重電與綠能儲能", icon: "⚡" },
+  { id: "IND_IC_DESIGN", title: "IC設計與AI ASIC", icon: "🧠" },
+  { id: "IND_SHIPPING", title: "航運與航空", icon: "🚢" },
+  { id: "IND_PCB_ABF", title: "PCB與銅箔基板(CCL)", icon: "🟩" },
+  { id: "IND_MACH_AUTO", title: "機械、機器人與車用", icon: "🤖" },
+  { id: "IND_BIO_RETAIL", title: "生技醫療／觀光餐飲／電信零售", icon: "🧬", subNote: "異質混合・不單獨評分", compLimit: 3 },
+  { id: "IND_CONSTRUCTION", title: "營建不動產", icon: "🏗️" },
+  { id: "IND_STEEL_PLASTIC", title: "鋼鐵、塑化與水泥化工", icon: "🔩" }
+];
+
+function getIndustryHeatmapSectors(overrideMap = {}) {
+  // 與後端 SQLite 14 大產業（13 評分 + 1 異質混合觀察）嚴格一對一對應，不重複映射同一後端數據
   const baseMap = {};
   (STATE.industries || []).forEach(ind => { baseMap[ind.industry_id] = ind; });
 
-  const specs = [
-    { id: "IND_SEMI_FOUNDRY", displayTitle: "01. 半導體(晶圓代工/封裝)", icon: "🔬" },
-    { id: "IND_AI_SERVER", displayTitle: "02. AI伺服器与整機櫃", icon: "🖥️" },
-    { id: "IND_THERMAL", displayTitle: "03. 水冷散熱與機構件", icon: "❄️" },
-    { id: "IND_SEMI_EQUIP", displayTitle: "04. 半導體設備與測試介面", icon: "⚙️" },
-    { id: "IND_FIN_HOLDING", displayTitle: "05. 金融(金控/銀行/保險)", icon: "🏦" },
-    { id: "IND_CPO_NET", displayTitle: "06. CPO矽光子與高階網通", icon: "🌐" },
-    { id: "IND_POWER_GREEN", displayTitle: "07. 電力設備與重電", icon: "⚡" },
-    { id: "IND_IC_DESIGN", displayTitle: "08. IC設計與IP矽智財", icon: "🧠" },
-    { id: "IND_SHIPPING", displayTitle: "09. 航運與航空物流", icon: "🚢" },
-    { id: "IND_PCB_ABF", displayTitle: "10. PCB與高階CCL/ABF載板", icon: "🟩" },
-    { id: "IND_AI_SERVER", displayTitle: "11. 電子零組件與連接線束", icon: "🔌", subOverride: "AI高速AEC線束(貿聯-KY 3665)、高階電源(台達電 2308)" },
-    { id: "IND_POWER_GREEN", displayTitle: "12. 綠能、儲能與環保工程", icon: "🌱", subOverride: "太陽能、儲能電網與碳捕捉工程" },
-    { id: "IND_MACH_AUTO", displayTitle: "13. 機械、工具機與車用零件", icon: "🤖" },
-    { id: "IND_BIO_RETAIL", displayTitle: "14. 生技醫療與新藥研發", icon: "🧬", subOverride: "新藥(藥華藥 6446)、CDMO與高階醫材（次產業異質觀察）" },
-    { id: "IND_BIO_RETAIL", displayTitle: "15. 觀光與連鎖餐飲", icon: "🍽️", subOverride: "連鎖餐飲(王品 2727)、飯店旅宿（外食CPI +3.01%轉嫁觀察）" },
-    { id: "IND_BIO_RETAIL", displayTitle: "16. 零售百貨與電信防禦", icon: "🛍️", subOverride: "電信防禦龍頭(中華電 2412)、超商百貨內需服務" },
-    { id: "IND_CONSTRUCTION", displayTitle: "17. 營建、塑化與鋼鐵原物料", icon: "🏗️", subOverride: "營建(興富發 2542)、塑化鋼鐵(台塑/中鋼)" }
-  ];
-
-  // 若想要把鋼鐵與塑化獨立顯示也可直接對應
-  const custom17 = [
-    { id: "IND_SEMI_FOUNDRY", title: "半導體(晶圓代工/封裝)", icon: "🔬" },
-    { id: "IND_AI_SERVER", title: "AI伺服器與整機櫃", icon: "🖥️" },
-    { id: "IND_THERMAL", title: "水冷散熱與機構件", icon: "❄️" },
-    { id: "IND_SEMI_EQUIP", title: "半導體設備與測試", icon: "⚙️" },
-    { id: "IND_FIN_HOLDING", title: "金融(金控/銀行/保險)", icon: "🏦" },
-    { id: "IND_CPO_NET", title: "CPO光通訊與高階網通", icon: "🌐" },
-    { id: "IND_POWER_GREEN", title: "電力設備與重電外銷", icon: "⚡" },
-    { id: "IND_IC_DESIGN", title: "IC設計與AI ASIC", icon: "🧠" },
-    { id: "IND_SHIPPING", title: "航運與航空", icon: "🚢" },
-    { id: "IND_PCB_ABF", title: "PCB與銅箔基板(CCL)", icon: "🟩" },
-    { id: "IND_AI_SERVER", title: "電子零組件與連接線", icon: "🔌", focusTicker: "3665 貿聯-KY / 2308 台達電" },
-    { id: "IND_POWER_GREEN", title: "綠能與儲能系統", icon: "🌱", focusTicker: "太陽能/儲能與強韌電網" },
-    { id: "IND_MACH_AUTO", title: "機械、機器人與車用", icon: "🤖" },
-    { id: "IND_BIO_RETAIL", title: "生技醫療", icon: "🧬", subNote: "新藥/醫材(異質不硬排名)" },
-    { id: "IND_BIO_RETAIL", title: "觀光與連鎖餐飲", icon: "🍽️", subNote: "內需餐飲(異質不硬排名)" },
-    { id: "IND_BIO_RETAIL", title: "零售與電信服務", icon: "📡", subNote: "中華電防禦(異質不硬排名)" },
-    { id: "IND_CONSTRUCTION", title: "營建不動產", icon: "🏗️" },
-    { id: "IND_STEEL_PLASTIC", title: "鋼鐵與大宗金屬", icon: "🔩", focusTicker: "2002 中鋼" },
-    { id: "IND_STEEL_PLASTIC", title: "塑化與傳統化工", icon: "🛢️", focusTicker: "1301 台塑 / 1303 南亞" }
-  ];
-
-  return custom17.map((item, idx) => {
+  return INDUSTRY_HEATMAP_SPECS.map((item, idx) => {
     const base = baseMap[item.id] || {};
     const st = overrideMap[item.id] || base.rotation_state || 'C';
     return { ...base, ...item, effectiveState: st, tileIndex: idx };
   });
+}
+
+function getExpanded17Sectors(overrideMap = {}) {
+  return getIndustryHeatmapSectors(overrideMap);
 }
 
 function stateToHeatClass(st) {
@@ -65,7 +43,7 @@ function stateToHeatClass(st) {
 }
 
 function renderIndustryHeatmap(overrideMap = {}, hist = null) {
-  const sectors = getExpanded17Sectors(overrideMap);
+  const sectors = getIndustryHeatmapSectors(overrideMap);
   window.__HEATMAP_SECTORS__ = sectors;
   const grid = document.getElementById('industryHeatmapGrid');
   const ym = String(((STATE.live_top_companies || [])[0] || {}).data_ym || '');
@@ -94,12 +72,12 @@ function renderIndustryHeatmap(overrideMap = {}, hist = null) {
 
   grid.innerHTML = sectors.map((sec, idx) => {
     const hInfo = stateToHeatClass(sec.effectiveState);
-    const hs = hist ? (hist.scores || {})[sec.industry_id] : null;
+    const hs = hist ? (hist.scores || {})[sec.industry_id || sec.id] : null;
     const isUnratable = hist ? (!hs || hs.score == null) : (sec.total_weighted_score == null || sec.rotation_state === 'INSUFFICIENT_DATA');
     // 歷史格顯示「當時記下」的分數與等級，絕不配上現在的即時分數
     const scoreDisplay = hist ? (isUnratable ? '觀察中' : `${Number(hs.score).toFixed(1)} 分`) : (isUnratable ? '觀察中' : `${sec.total_weighted_score.toFixed(1)} 分`);
     const agg = sec.live_agg || {};
-    const compNames = sec.focusTicker || (sec.representative_companies || []).slice(0, 2).map(c => `${c.ticker} ${c.name}`).join('、');
+    const compNames = sec.focusTicker || (sec.representative_companies || []).slice(0, sec.compLimit || 2).map(c => `${c.ticker} ${c.name}`).join('、');
 
     const lm = sec.live_metrics || null;
     const isLive = !!lm;      // 有即時指標就用 (未評分的產業仍有即時營收與相對強弱，不可顯示手寫的舊數字)
@@ -118,6 +96,7 @@ function renderIndustryHeatmap(overrideMap = {}, hist = null) {
           </div>
           <div class="ht-title">${sec.title}</div>
           <div class="ht-state">${hInfo.label}</div>
+          ${sec.subNote ? `<div class="ht-subnote">${esc(sec.subNote)}</div>` : ''}
         </div>
         <div>
           ${hist ? `<div class="ht-metrics"><div><div class="ht-m-label">快照日 ${esc(hist.date.slice(5))} 預警等級</div><div class="ht-m-val">${esc((hs && hs.level) || '—')}</div></div></div>
@@ -251,7 +230,7 @@ function onTimelineSliderInput(val) {
   const snap = getTimelineSnapshot(idx);
   document.getElementById('timelineRangeInput').value = idx;
 
-  // 同步更新上方 19宮格產業熱度地圖顏色！
+  // 同步更新上方 14 大產業熱度地圖顏色！
   renderIndustryHeatmap(snap.hist ? (snap.heatOverrides || {}) : {}, snap.hist || null);
 
   const lblEl = document.getElementById('timelineCurrentLabel');
@@ -278,7 +257,7 @@ function onTimelineSliderInput(val) {
     <div class="card" style="background:#0f172a; border-left:3px solid var(--accent-red);">
       <div style="font-size:11.5px; color:var(--accent-red); font-weight:700;">🧊 當時資金撤退 / 降溫產業</div>
       <div style="font-size:13.5px; font-weight:800; color:#fb7185; margin:6px 0;">${snap.coldIndustries}</div>
-      <div style="font-size:12px; color:#94a3b8;">上方 17 宮格熱度地圖已同步切換為該時期顏色狀態</div>
+      <div style="font-size:12px; color:#94a3b8;">上方 14 大產業熱度地圖已同步切換為該時期顏色狀態</div>
     </div>
     <div class="card" style="background:#0f172a; border-left:3px solid var(--accent-orange);">
       <div style="font-size:11.5px; color:var(--accent-orange); font-weight:700;">📌 當時重要經濟與預警事件</div>

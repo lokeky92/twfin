@@ -9,7 +9,7 @@ let CMD_PALETTE_INDEX = 0;
 
 function buildCommandPaletteCatalog() {
   const items = [
-    { cat: '導覽', code: 'TAB 1', title: '動態經濟地圖', sub: '10 秒結論・資金桑基圖・19 產業熱度地圖', keys: 'map overview sankey 首頁', act: () => setAppMode('A') },
+    { cat: '導覽', code: 'TAB 1', title: '動態經濟地圖', sub: '10 秒結論・資金桑基圖・14 產業熱度地圖', keys: 'map overview sankey 首頁', act: () => setAppMode('A') },
     { cat: '導覽', code: 'TAB 2', title: '研究分析：八大資金池', sub: '央行貨幣・銀行放款・AI 六問白話解析', keys: 'analysis pools 研究', act: () => { setAppMode('B'); if (typeof switchAnalysisSubTab === 'function') switchAnalysisSubTab('POOLS'); } },
     { cat: '導覽', code: 'TAB 3', title: '專業數據與模型治理', sub: '五維評分・1,989 家檢索・三大法人・回測', keys: 'pro data companies table 專業數據', act: () => setAppMode('C') },
     { cat: '導覽', code: 'ETF', title: 'ETF 研究清單（28 檔台美 ETF）', sub: '模型 A 長期配置 × 模型 B 短中期進場雙軌評分', keys: 'etf list 清單', act: () => { setAppMode('ETF'); if (typeof switchEtfSubTab === 'function') switchEtfSubTab('LIST'); } },
